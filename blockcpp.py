@@ -753,8 +753,6 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         self.snap_zones = []
         self.block_boxes = []
         self.ghost = None
-        self.drag_pos = None
-        self.ghost_timer = None
         self.temp = tempfile.TemporaryDirectory(prefix="blockcpp-")
         self.frame_path = Path(self.temp.name) / "frame.json"
         self.events = queue.Queue()
@@ -938,8 +936,10 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         canvasframe.rowconfigure(0, weight=1)
         canvasframe.columnconfigure(0, weight=1)
         canvas = tk.Canvas(canvasframe, bg=CANVAS, highlightthickness=0)
-        scroll = ttk.Scrollbar(canvasframe, orient="vertical", command=canvas.yview)
-        horizontal = ttk.Scrollbar(canvasframe, orient="horizontal", command=canvas.xview)
+        scroll = ttk.Scrollbar(canvasframe, orient="vertical",
+                               command=lambda *args, c=canvas: self.scroll_canvas(c, "y", *args))
+        horizontal = ttk.Scrollbar(canvasframe, orient="horizontal",
+                                   command=lambda *args, c=canvas: self.scroll_canvas(c, "x", *args))
         canvas.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
         horizontal.grid(row=1, column=0, sticky="ew")
@@ -951,11 +951,11 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         canvas.bind("<Double-Button-1>", self.canvas_double)
         canvas.bind("<B1-Motion>", self.drag_motion)
         canvas.bind("<ButtonRelease-1>", self.canvas_up)
-        canvas.bind("<MouseWheel>", lambda e, c=canvas: c.yview_scroll(-int(e.delta/120), "units"))
-        canvas.bind("<Button-4>", lambda _e, c=canvas: c.yview_scroll(-1, "units"))
-        canvas.bind("<Button-5>", lambda _e, c=canvas: c.yview_scroll(1, "units"))
+        canvas.bind("<MouseWheel>", lambda e, c=canvas: self.scroll_canvas(c, "y", "scroll", -int(e.delta/120), "units"))
+        canvas.bind("<Button-4>", lambda _e, c=canvas: self.scroll_canvas(c, "y", "scroll", -1, "units"))
+        canvas.bind("<Button-5>", lambda _e, c=canvas: self.scroll_canvas(c, "y", "scroll", 1, "units"))
         canvas.bind("<ButtonPress-2>", lambda e, c=canvas: c.scan_mark(e.x, e.y))
-        canvas.bind("<B2-Motion>", lambda e, c=canvas: c.scan_dragto(e.x, e.y, gain=1))
+        canvas.bind("<B2-Motion>", lambda e, c=canvas: self.pan_canvas(e, c))
         self.workspace_pages[name] = page
         self.workspace_canvases[name] = canvas
 

@@ -10,7 +10,7 @@ from project_support import (project_name, workspace_name, workspace_dependencie
                              asset_name, cmake_text, write_project, VULKAN_PROBE)
 from object_model import block_available
 from svg_support import parse_svg, svg_document
-from visual_workspace import CAP_BLOCKS, outline, segments
+from visual_workspace import CAP_BLOCKS, VisualWorkspace, outline, segments
 import base64
 
 
@@ -141,6 +141,35 @@ class GeneratorTests(unittest.TestCase):
         ])
         self.assertEqual([[block["kind"] for block in stack] for _, stack in stacks],
                          [["print", "return"], ["print", "sc_forever"], ["print"]])
+
+    def test_workspace_dots_are_limited_to_viewport(self):
+        class Canvas:
+            def __init__(self):
+                self.offset = (0, 0)
+                self.dots = []
+                self.redraws = 0
+            def winfo_width(self): return 800
+            def winfo_height(self): return 600
+            def canvasx(self, value): return self.offset[0] + value
+            def canvasy(self, value): return self.offset[1] + value
+            def delete(self, _tag):
+                self.redraws += 1
+                self.dots.clear()
+            def create_oval(self, *args, **kwargs): self.dots.append(args)
+            def tag_lower(self, _tag): pass
+
+        workspace = VisualWorkspace.__new__(VisualWorkspace)
+        workspace.canvas = Canvas()
+        workspace.zoom = 1.0
+        workspace.draw_dots()
+        first_count = len(workspace.canvas.dots)
+        self.assertLessEqual(first_count, 2500)
+        workspace.canvas.offset = (20, 20)
+        workspace.draw_dots()
+        self.assertEqual(workspace.canvas.redraws, 1)
+        workspace.canvas.offset = (24000, 12000)
+        workspace.draw_dots()
+        self.assertLessEqual(len(workspace.canvas.dots), 2500)
 
     def test_multi_file_workspaces(self):
         player = configured("class_def", name="Player")

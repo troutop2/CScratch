@@ -277,6 +277,38 @@ class VisualWorkspace:
         return (sum(self.measure_block(b)[1]-4 for b in items)
                 + 12 * sum(b["kind"] in CAP_BLOCKS for b in items[:-1]))
 
+    def draw_dots(self):
+        c = self.canvas
+        if not c.winfo_width() or not c.winfo_height():
+            return
+        z = getattr(self, "zoom", 1.0)
+        spacing = max(12, int(24*z))
+        left, top = c.canvasx(0), c.canvasy(0)
+        right, bottom = c.canvasx(c.winfo_width()), c.canvasy(c.winfo_height())
+        bounds = getattr(self, "_dot_bounds", None)
+        if bounds and left >= bounds[0] and top >= bounds[1] and right <= bounds[2] and bottom <= bounds[3]:
+            return
+        margin_x, margin_y = c.winfo_width() // 4, c.winfo_height() // 4
+        start_x = max(0, int((left-margin_x) // spacing) * spacing)
+        start_y = max(0, int((top-margin_y) // spacing) * spacing)
+        end_x, end_y = int(right+margin_x), int(bottom+margin_y)
+        c.delete("dots")
+        for x in range(start_x, end_x + spacing, spacing):
+            for y in range(start_y, end_y + spacing, spacing):
+                c.create_oval(x, y, x+1.6, y+1.6, fill="#d5dfeb", outline="", tags="dots")
+        self._dot_bounds = (start_x, start_y, end_x, end_y)
+        c.tag_lower("dots")
+
+    def scroll_canvas(self, canvas, axis, *args):
+        getattr(canvas, axis + "view")(*args)
+        if canvas is self.canvas:
+            self.draw_dots()
+
+    def pan_canvas(self, event, canvas):
+        canvas.scan_dragto(event.x, event.y, gain=1)
+        if canvas is self.canvas:
+            self.draw_dots()
+
     def draw(self, animate=False):
         if not hasattr(self, "canvas"): return
         self.ensure_layout()
@@ -285,6 +317,8 @@ class VisualWorkspace:
         self.layout_serial = getattr(self, "layout_serial", 0) + 1
         serial = self.layout_serial
         c.delete("all")
+        self._dot_bounds = None
+        self.drop_indicator = None
         self.rows = []
         self.snap_zones = []
         self.block_boxes = []
@@ -297,11 +331,8 @@ class VisualWorkspace:
                 w, h = self.measure_block(b)
                 max_x, max_y = max(max_x, x+w+100), max(max_y, y+h+100)
                 y += h-4
-        # Dots are drawn in canvas coordinates and scroll with the scripts.
-        spacing = max(12, int(24*z))
-        for x in range(0, int(max_x*z)+1, spacing):
-            for y in range(0, int(max_y*z)+1, spacing):
-                c.create_oval(x, y, x+1.6, y+1.6, fill="#d5dfeb", outline="", tags="dots")
+        c.configure(scrollregion=(0, 0, int(max_x*z), int(max_y*z)))
+        self.draw_dots()
         if not self.nodes:
             c.create_text(36*z, 44*z, anchor="nw", text="Start a script",
                           fill=NAVY, font=("Segoe UI", 16, "bold"))
@@ -345,7 +376,7 @@ class VisualWorkspace:
                 if b is self.selected:
                     c.create_rectangle(x*z-2, (y-(11 if kind in self.hat_kinds else 0))*z-2,
                                        (x+drawn_width)*z+2, (y+(head if kind in self.hat_kinds else h))*z+2,
-                                       outline="#ffffff", width=2, tags=(tag,))
+                                       outline="#ffffff", width=2, tags=("selection", tag))
                 px = x+9
                 for text, key, pw in self.part_layout(b):
                     cy = y+head/2+2
@@ -386,10 +417,13 @@ class VisualWorkspace:
                 if parent is not None and has_next:
                     self.snap_zones.append((items, i+1, x, y, w, parent))
             return y-start
-        for _, stack in segments(self.nodes):
+        for start_index, stack in segments(self.nodes):
             x, y = stack[0]["pos"]
-            render_list(stack, x, y)
-        c.configure(scrollregion=(0, 0, int(max_x*z), int(max_y*z)))
+            height = render_list(stack, x, y)
+            if stack[0]["kind"] not in self.hat_kinds and stack[-1]["kind"] not in CAP_BLOCKS:
+                width = max(self.measure_block(block)[0] for block in stack)
+                self.snap_zones.append((self.nodes, start_index+len(stack), x,
+                                        y+height, width, stack[-1]))
         offsets = []
         if animate:
             for b, l, t, r, bot in self.block_boxes:
@@ -476,8 +510,43 @@ class VisualWorkspace:
         else:
             self.selected = None
             self.drag = None
-        self.draw()
+        self.update_selection()
         self.inspect()
+
+    def update_selection(self):
+        c = self.canvas
+        c.delete("selection")
+        if self.selected is None:
+            return
+        box = next((entry for entry in self.block_boxes if entry[0] is self.selected), None)
+        if box:
+            _, left, top, right, bottom = box
+            z = self.zoom
+            c.create_rectangle(left*z-2, top*z-2, right*z+2, bottom*z+2,
+                               outline="#ffffff", width=2,
+                               tags=("selection", "node" + str(id(self.selected))))
+
+    def hide_drag_source(self, block):
+        span = self.moving_range(block)
+        if not span:
+            return
+        items, start, end = span
+        hidden = []
+        def hide_tree(node):
+            tag = "node" + str(id(node))
+            self.canvas.itemconfigure(tag, state="hidden")
+            hidden.append(tag)
+            for key in ("body", "otherwise"):
+                for child in node.get(key, []):
+                    hide_tree(child)
+        for node in items[start:end]:
+            hide_tree(node)
+        self.drag_hidden_tags = hidden
+
+    def clear_drop_indicator(self):
+        if getattr(self, "drop_indicator", None):
+            self.canvas.delete(self.drop_indicator)
+            self.drop_indicator = None
 
     def palette_down(self, e, kind):
         self.drag = ("palette", kind, e.x_root, e.y_root)
@@ -491,22 +560,12 @@ class VisualWorkspace:
         distance = 28
         for items, index, sx, sy, width, parent in self.snap_zones:
             if b["kind"] in self.block_roots: continue
-            d = abs(y-sy) + max(0, sx-x, x-(sx+width))*.6
+            vertical = abs(y-sy)
+            if vertical >= distance: continue
+            horizontal = max(0, sx-x, x-(sx+width))*.6
+            d = vertical + horizontal
             if d < distance and not self.descendant(b, parent):
                 best = (items, index, sx, sy)
-                distance = d
-        # Snap below a root stack or a regular root block.
-        for start, stack in segments(self.nodes):
-            if stack[0]["kind"] in self.hat_kinds or stack[-1]["kind"] in CAP_BLOCKS: continue
-            sx, sy = stack[0]["pos"]
-            sw = 0
-            for node in stack:
-                w, h = self.measure_block(node)
-                sw = max(sw, w)
-                sy += h-4
-            d = abs(y-sy) + max(0, sx-x, x-(sx+sw))*.6
-            if d < distance and b["kind"] not in self.block_roots and stack[-1] is not b:
-                best = (self.nodes, start+len(stack), sx, sy)
                 distance = d
         return best
 
@@ -601,48 +660,48 @@ class VisualWorkspace:
                                     fill="white", font=("Arial", 10, "bold"))
                 preview.pack()
                 self.ghost_offset = (12, 19)
-            self.ghost_pos = (e.x_root-self.ghost_offset[0], e.y_root-self.ghost_offset[1])
-            self.animate_ghost()
-        self.drag_pos = (e.x_root-self.ghost_offset[0], e.y_root-self.ghost_offset[1])
+            if kind == "block":
+                self.hide_drag_source(obj)
+        self.update_ghost_position(e.x_root-self.ghost_offset[0],
+                                   e.y_root-self.ghost_offset[1])
         c = self.canvas
-        c.delete("drop_indicator")
         deleting = kind == "block" and self.over_palette(e.x_root, e.y_root)
         self.palette_hint.configure(text="Drop to delete" if deleting else "Block library",
                                     fg="#a83e4a" if deleting else NAVY)
-        if deleting: return
+        if deleting:
+            self.clear_drop_indicator()
+            return
         x, y = e.x_root-c.winfo_rootx(), e.y_root-c.winfo_rooty()
         if 0 <= x < c.winfo_width() and 0 <= y < c.winfo_height():
-            if y < 24: c.yview_scroll(-1, "units")
-            elif y > c.winfo_height()-24: c.yview_scroll(1, "units")
-            if x < 20: c.xview_scroll(-1, "units")
-            elif x > c.winfo_width()-20: c.xview_scroll(1, "units")
+            if y < 24: self.scroll_canvas(c, "y", "scroll", -1, "units")
+            elif y > c.winfo_height()-24: self.scroll_canvas(c, "y", "scroll", 1, "units")
+            if x < 20: self.scroll_canvas(c, "x", "scroll", -1, "units")
+            elif x > c.winfo_width()-20: self.scroll_canvas(c, "x", "scroll", 1, "units")
             b = self.new_block(obj) if kind == "palette" else obj
             target = self.snap_target(c.canvasx(x)/self.zoom, c.canvasy(y)/self.zoom, b)
             if target:
                 _, _, tx, ty = target
-                c.create_line(tx*self.zoom, ty*self.zoom, (tx+130)*self.zoom, ty*self.zoom,
-                              fill="#65a5ff", width=5, tags="drop_indicator")
+                coords = (tx*self.zoom, ty*self.zoom, (tx+130)*self.zoom, ty*self.zoom)
+                if self.drop_indicator:
+                    c.coords(self.drop_indicator, *coords)
+                else:
+                    self.drop_indicator = c.create_line(*coords, fill="#65a5ff", width=5)
+                return
+        self.clear_drop_indicator()
 
-    def animate_ghost(self):
-        if not self.ghost: return
-        x, y = self.ghost_pos
-        tx, ty = self.drag_pos or (x, y)
-        x += (tx-x)*.55
-        y += (ty-y)*.55
-        self.ghost_pos = x, y
-        self.ghost.geometry(f"+{max(0,int(x))}+{max(0,int(y))}")
-        self.ghost_timer = self.after(16, self.animate_ghost)
+    def update_ghost_position(self, x, y):
+        if self.ghost:
+            self.ghost.geometry(f"+{max(0,int(x))}+{max(0,int(y))}")
 
     def clear_drag_preview(self):
-        if self.ghost_timer:
-            self.after_cancel(self.ghost_timer)
-            self.ghost_timer = None
         if self.ghost:
             self.ghost.destroy()
             self.ghost = None
-        self.drag_pos = None
+        for tag in getattr(self, "drag_hidden_tags", ()):
+            self.canvas.itemconfigure(tag, state="normal")
+        self.drag_hidden_tags = []
         self.palette_hint.configure(text="Block library", fg=NAVY)
-        self.canvas.delete("drop_indicator")
+        self.clear_drop_indicator()
 
     def drop(self, e):
         if not self.drag: return

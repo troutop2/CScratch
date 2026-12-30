@@ -1,0 +1,368 @@
+"""Scratch-style stage, pen and blocks for CScratch. Call install(main_module)."""
+
+RUNTIME = r'''
+#include <rlgl.h>
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <sstream>
+#include <type_traits>
+namespace sc {
+const float W = 960, H = 720, S = 3;   // window size; pen pixels per stage unit
+inline double x = 0, y = 0, dir = 90, size = 100, ghost = 0;
+inline double hue = 200.0 / 3, sat = 100, bri = 100, alpha = 0, width = 1;
+inline bool down = false, visible = true, turbo = false, ready = false, thinking = false;
+inline int style = 0;
+inline double start = 0, drawn = 0;
+inline std::string bubble, answer, prompt, typed;
+inline std::map<std::string, std::string> monitors;
+inline RenderTexture2D pen, stroke;
+inline Texture2D costume;
+
+template <class T> std::string str(const T& v) { std::ostringstream o; o << v; return o.str(); }
+template <class A, class B> std::string join(const A& a, const B& b) { return str(a) + str(b); }
+inline double clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+inline void init() {
+    if (ready) return;
+    ready = true;
+    SetConfigFlags(FLAG_MSAA_4X_HINT);
+    InitWindow((int)W, (int)H, "CScratch stage");
+    SetExitKey(KEY_NULL);
+    SetTargetFPS(60);
+    pen = LoadRenderTexture(480 * 3, 360 * 3);
+    stroke = LoadRenderTexture(480 * 3, 360 * 3);
+    SetTextureFilter(pen.texture, TEXTURE_FILTER_BILINEAR);
+    BeginTextureMode(pen); ClearBackground(BLANK); EndTextureMode();
+    Image im = GenImageColor(96, 96, BLANK);
+    ImageDrawCircle(&im, 48, 48, 40, Color{255, 171, 25, 255});
+    ImageDrawCircle(&im, 62, 34, 10, WHITE);
+    ImageDrawCircle(&im, 62, 62, 10, WHITE);
+    ImageDrawCircle(&im, 65, 34, 4, BLACK);
+    ImageDrawCircle(&im, 65, 62, 4, BLACK);
+    ImageDrawCircle(&im, 86, 48, 8, Color{220, 80, 40, 255});
+    costume = LoadTextureFromImage(im);
+    UnloadImage(im);
+    SetTextureFilter(costume, TEXTURE_FILTER_BILINEAR);
+    start = GetTime();
+}
+
+inline void sprite(float scale) {
+    double px = size / 100 * 0.5 * scale;   // 96px image = 48 stage units
+    float w = (float)(costume.width * px), h = (float)(costume.height * px);
+    float flip = (style == 1 && dir < 0) ? -1.0f : 1.0f;
+    DrawTexturePro(costume, {0, 0, (float)costume.width * flip, (float)costume.height},
+        {(float)((x + 240) * scale), (float)((180 - y) * scale), w, h}, {w / 2, h / 2},
+        style == 0 ? (float)(dir - 90) : 0.0f, Fade(WHITE, (float)(1 - ghost / 100)));
+}
+
+// Draw onto the pen layer, keeping its colors premultiplied.
+template <class F> void onPen(F draw) {
+    BeginTextureMode(pen);
+    rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE,
+                              RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+    BeginBlendMode(BLEND_CUSTOM_SEPARATE);
+    draw();
+    EndBlendMode();
+    EndTextureMode();
+}
+
+inline void line(double ax, double ay, double bx, double by) {
+    init();
+    Color c = ColorFromHSV((float)(hue * 3.6), (float)(sat / 100), (float)(bri / 100));
+    float a = (float)(1 - alpha / 100), t = (float)(width * S);
+    Vector2 p{(float)((ax + 240) * S), (float)((180 - ay) * S)};
+    Vector2 q{(float)((bx + 240) * S), (float)((180 - by) * S)};
+    auto shape = [&]() { DrawLineEx(p, q, t, c); DrawCircleV(p, t / 2, c); DrawCircleV(q, t / 2, c); };
+    if (a >= 1) { onPen(shape); return; }
+    // Translucent: draw solid first so the round caps do not double up.
+    BeginTextureMode(stroke); ClearBackground(BLANK); shape(); EndTextureMode();
+    onPen([&]() {
+        DrawTextureRec(stroke.texture, {0, 0, 480 * S, -360 * S}, {0, 0}, Fade(WHITE, a));
+    });
+}
+
+inline void frame() {
+    init();
+    if (WindowShouldClose()) { CloseWindow(); std::exit(0); }
+    BeginDrawing();
+    ClearBackground(WHITE);
+    BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
+    DrawTexturePro(pen.texture, {0, 0, 480 * S, -360 * S}, {0, 0, W, H}, {0, 0}, 0, WHITE);
+    EndBlendMode();
+    if (visible) sprite(2);
+    if (visible && !bubble.empty()) {
+        int tw = MeasureText(bubble.c_str(), 24) + 28;
+        float bx = (float)clamp((x + 240) * 2 + 30, 4, W - tw - 4);
+        float by = (float)clamp((180 - y) * 2 - 100, 4, H - 50);
+        DrawRectangleRounded({bx, by, (float)tw, 44}, thinking ? 1.0f : 0.35f, 8, Color{235, 238, 245, 255});
+        DrawText(bubble.c_str(), (int)bx + 14, (int)by + 10, 24, DARKGRAY);
+    }
+    int row = 8;
+    for (auto& m : monitors) {
+        std::string s = m.first + "  " + m.second;
+        DrawRectangle(8, row, MeasureText(s.c_str(), 20) + 16, 28, Color{255, 140, 26, 230});
+        DrawText(s.c_str(), 16, row + 4, 20, WHITE);
+        row += 34;
+    }
+    if (!prompt.empty()) {
+        DrawRectangle(20, (int)H - 90, (int)W - 40, 70, Color{235, 238, 245, 255});
+        DrawText(prompt.c_str(), 34, (int)H - 82, 20, DARKGRAY);
+        DrawText((typed + "_").c_str(), 34, (int)H - 52, 24, BLACK);
+    }
+    EndDrawing();
+    drawn = GetTime();
+}
+
+inline void step() { init(); if (!turbo || GetTime() - drawn > 1.0 / 30) frame(); }
+inline void wait(double seconds) { init(); double end = GetTime() + seconds; do frame(); while (GetTime() < end); }
+inline void finish() { if (!ready) return; while (true) frame(); }
+inline void quit() { if (ready) CloseWindow(); std::exit(0); }
+
+inline void go(double nx, double ny) { init(); if (down) line(x, y, nx, ny); x = nx; y = ny; }
+inline void point(double d) { dir = std::remainder(d, 360.0); }
+inline void move(double n) { go(x + n * std::sin(dir * DEG2RAD), y + n * std::cos(dir * DEG2RAD)); }
+inline double mouseX() { init(); return GetMouseX() / 2.0 - 240; }
+inline double mouseY() { init(); return 180 - GetMouseY() / 2.0; }
+inline bool mouseDown() { init(); return IsMouseButtonDown(MOUSE_BUTTON_LEFT); }
+inline bool keyDown(int k) { init(); return IsKeyDown(k); }
+inline double timer() { init(); return GetTime() - start; }
+inline void resetTimer() { init(); start = GetTime(); }
+inline double distanceToMouse() { return std::hypot(mouseX() - x, mouseY() - y); }
+inline void pointToMouse() { point(std::atan2(mouseX() - x, mouseY() - y) * RAD2DEG); }
+inline void glide(double secs, double tx, double ty) {
+    init();
+    double ax = x, ay = y, t0 = GetTime(), p;
+    do {
+        p = secs > 0 ? clamp((GetTime() - t0) / secs, 0, 1) : 1;
+        go(ax + (tx - ax) * p, ay + (ty - ay) * p);
+        frame();
+    } while (p < 1);
+}
+inline double radius() { return 24 * size / 100; }
+inline bool touchingEdge() { return std::fabs(x) >= 240 - radius() || std::fabs(y) >= 180 - radius(); }
+inline void bounce() {
+    if (!touchingEdge()) return;
+    double dx = std::sin(dir * DEG2RAD), dy = std::cos(dir * DEG2RAD), r = radius();
+    if (std::fabs(x) >= 240 - r) dx = x > 0 ? -std::fabs(dx) : std::fabs(dx);
+    if (std::fabs(y) >= 180 - r) dy = y > 0 ? -std::fabs(dy) : std::fabs(dy);
+    point(std::atan2(dx, dy) * RAD2DEG);
+    go(clamp(x, r - 240, 240 - r), clamp(y, r - 180, 180 - r));
+}
+template <class A, class B> auto random(A a, B b) {
+    init();
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>)
+        return GetRandomValue((int)a, (int)b);
+    else
+        return a + (b - a) * (GetRandomValue(0, 1000000) / 1000000.0);
+}
+
+inline void penDown() { init(); down = true; line(x, y, x, y); }
+inline void eraseAll() { init(); BeginTextureMode(pen); ClearBackground(BLANK); EndTextureMode(); }
+inline void stamp() { init(); onPen([]() { sprite(S); }); }
+inline void penSize(double v) { width = clamp(v, 1, 1200); }
+// p: 0 color (wraps), 1 saturation, 2 brightness, 3 transparency
+inline void penParam(int p, double v, bool change) {
+    double* slot[] = {&hue, &sat, &bri, &alpha};
+    double n = change ? *slot[p] + v : v;
+    *slot[p] = p == 0 ? std::fmod(std::fmod(n, 100) + 100, 100) : clamp(n, 0, 100);
+}
+inline void penHex(const std::string& s) {
+    unsigned long n = std::strtoul(s.c_str() + (s.empty() || s[0] != '#' ? 0 : 1), nullptr, 16);
+    Vector3 h = ColorToHSV(Color{(unsigned char)(n >> 16), (unsigned char)(n >> 8), (unsigned char)n, 255});
+    hue = h.x / 3.6; sat = h.y * 100; bri = h.z * 100; alpha = 0;
+}
+
+template <class T> void say(const T& v, bool think = false) { init(); bubble = str(v); thinking = think; }
+inline void loadCostume(const std::string& path) {
+    init();
+    const char* root = std::getenv("BLOCKCPP_ASSET_DIR");
+    std::string full = root ? std::string(root) + "/" + path : path;
+    Texture2D t = LoadTexture(full.c_str());
+    if (t.id) { UnloadTexture(costume); costume = t; }
+}
+inline void ask(const std::string& question) {
+    init();
+    prompt = question; typed.clear();
+    while (GetCharPressed()) {}
+    do {
+        frame();
+        for (int c = GetCharPressed(); c; c = GetCharPressed())
+            if (c >= 32 && c < 127) typed += (char)c;
+        if (IsKeyPressed(KEY_BACKSPACE) && !typed.empty()) typed.pop_back();
+    } while (!IsKeyPressed(KEY_ENTER));
+    answer = typed; prompt.clear();
+}
+}
+'''
+
+# kind: (title, category, default fields, C++ template)
+BLOCKS = {}
+def add(category, kind, title, code, **fields):
+    BLOCKS["sc_" + kind] = (title, category, fields, code)
+
+M, L, P, C, N = "Motion", "Looks", "Pen", "Control", "Sensing"
+add(M, "move", "Move steps", "sc::move({steps});", steps="10")
+add(M, "right", "Turn right", "sc::point(sc::dir + {degrees});", degrees="15")
+add(M, "left", "Turn left", "sc::point(sc::dir - {degrees});", degrees="15")
+add(M, "goto", "Go to x, y", "sc::go({x}, {y});", x="0", y="0")
+add(M, "gotomouse", "Go to mouse", "sc::go(sc::mouseX(), sc::mouseY());")
+add(M, "glide", "Glide secs, x, y", "sc::glide({secs}, {x}, {y});", secs="1", x="0", y="0")
+add(M, "point", "Point in direction", "sc::point({direction});", direction="90")
+add(M, "pointmouse", "Point towards mouse", "sc::pointToMouse();")
+add(M, "changex", "Change x by", "sc::go(sc::x + {dx}, sc::y);", dx="10")
+add(M, "changey", "Change y by", "sc::go(sc::x, sc::y + {dy});", dy="10")
+add(M, "setx", "Set x to", "sc::go({x}, sc::y);", x="0")
+add(M, "sety", "Set y to", "sc::go(sc::x, {y});", y="0")
+add(M, "bounce", "If on edge, bounce", "sc::bounce();")
+add(M, "style", "Rotation style (0 all, 1 flip, 2 none)", "sc::init(); sc::style = {style};", style="1")
+add(L, "say", "Say", "sc::say({text});", text='"Hello!"')
+add(L, "sayfor", "Say for secs", "sc::say({text}); sc::wait({secs}); sc::say(\"\");", text='"Hello!"', secs="2")
+add(L, "think", "Think", "sc::say({text}, true);", text='"Hmm..."')
+add(L, "show", "Show sprite", "sc::init(); sc::visible = true;")
+add(L, "hide", "Hide sprite", "sc::init(); sc::visible = false;")
+add(L, "size", "Set size %", "sc::init(); sc::size = sc::clamp({size}, 5, 500);", size="100")
+add(L, "changesize", "Change size by", "sc::init(); sc::size = sc::clamp(sc::size + {amount}, 5, 500);", amount="10")
+add(L, "ghost", "Set ghost effect", "sc::init(); sc::ghost = sc::clamp({value}, 0, 100);", value="50")
+add(L, "costume", "Load costume image", "sc::loadCostume({path});", path='"cat.png"')
+add(P, "erase", "Erase all", "sc::eraseAll();")
+add(P, "stamp", "Stamp", "sc::stamp();")
+add(P, "down", "Pen down", "sc::penDown();")
+add(P, "up", "Pen up", "sc::init(); sc::down = false;")
+add(P, "color", "Set pen color", "sc::penHex({hex});", hex='"#4c4cff"')
+add(P, "setparam", "Set pen (0 color, 1 sat, 2 bright, 3 transp)", "sc::penParam({param}, {value}, false);", param="0", value="50")
+add(P, "changeparam", "Change pen (0 color, 1 sat, 2 bright, 3 transp)", "sc::penParam({param}, {amount}, true);", param="0", amount="10")
+add(P, "width", "Set pen size", "sc::penSize({size});", size="1")
+add(P, "changewidth", "Change pen size by", "sc::penSize(sc::width + {amount});", amount="1")
+add(C, "wait", "Wait seconds", "sc::wait({secs});", secs="1")
+add(C, "waituntil", "Wait until", "while (!({condition})) sc::frame();", condition="sc::mouseDown()")
+add(C, "turbo", "Set turbo mode", "sc::turbo = {on};", on="true")
+add(C, "stopall", "Stop all", "sc::quit();")
+add(N, "ask", "Ask and wait (see sc::answer)", "sc::ask({question});", question='"Name?"')
+add(N, "resettimer", "Reset timer", "sc::resetTimer();")
+add(N, "watch", "Show variable", "sc::init(); sc::monitors[{name}] = sc::str({value});", name='"score"', value="score")
+add(N, "unwatch", "Hide variable", "sc::monitors.erase({name});", name='"score"')
+
+# C-shaped blocks: kind: (title, fields, C++ loop header)
+LOOPS = {
+    "sc_forever": ("Forever", {}, "while (true)"),
+    "sc_repeat": ("Repeat", {"times": "10"}, "for (int sc_i = 0, sc_end = {times}; sc_i < sc_end; ++sc_i)"),
+    "sc_until": ("Repeat until", {"condition": "sc::touchingEdge()"}, "while (!({condition}))"),
+}
+COLORS = {M: "#4c7df0", L: "#8b5cf6", P: "#0f9d75", N: "#2a9fc4"}
+OLD_BLUE, HEADER = "#147bc1", "#4b3f9e"
+
+def install(app):
+    app.COLORS.update(COLORS)
+    app.RAY_BLOCKS.update(BLOCKS)
+    for kind, (title, category, fields, _) in BLOCKS.items():
+        app.SPECS[kind] = (title, category, fields, False)
+    for kind, (title, fields, _) in LOOPS.items():
+        app.SPECS[kind] = (title, "Control", fields, True)
+
+    old_emit, old_ray, old_generate, old_label = app.emit, app.uses_raylib, app.generate, app.label
+
+    def emit(nodes, depth=1):
+        lines, pad = [], "    " * depth
+        for b in nodes:
+            if b["kind"] not in LOOPS:
+                lines += old_emit([b], depth)
+                continue
+            head = LOOPS[b["kind"]][2].format_map(b["fields"])
+            lines.append(pad + head + " {")
+            lines += emit(b["body"], depth + 1)
+            lines += [pad + "    sc::step();", pad + "}"]
+        return lines
+
+    def is_scratch(nodes):
+        return any(b["kind"] in BLOCKS or b["kind"] in LOOPS
+                   or any("sc::" in v for v in b["fields"].values())
+                   or is_scratch(b.get("body", [])) or is_scratch(b.get("otherwise", []))
+                   for b in nodes)
+
+    def generate(nodes, main_signature="int main()"):
+        code = old_generate(nodes, main_signature)
+        if not is_scratch(nodes):
+            return code
+        at = code.index("\n\n") + 2   # just after the #include lines
+        code = code[:at] + RUNTIME + "\n" + code[at:]
+        code = code.replace("    blockcpp::run();",
+                            '    blockcpp::timer("sc_stage", 60, []() { sc::step(); });\n    blockcpp::run();')
+        head, mark, tail = code.rpartition("    return 0;")
+        return head + "    sc::finish();\n" + mark + tail
+
+    def label(b):
+        if b["kind"] not in BLOCKS and b["kind"] not in LOOPS:
+            return old_label(b)
+        values = ", ".join(b["fields"].values())
+        return app.SPECS[b["kind"]][0] + ("  " + values if values else "")
+
+    app.emit, app.generate, app.label = emit, generate, label
+    app.uses_raylib = lambda nodes: old_ray(nodes) or is_scratch(nodes)
+    app.Editor.block_label = staticmethod(label)
+    style_editor(app)
+
+def templates(app):
+    def block(kind, *body, **fields):
+        b = app.configured("sc_" + kind if "sc_" + kind in app.SPECS else kind, **fields)
+        if body:
+            b["body"] = list(body)
+        return b
+    spiro = block("started",
+        block("turbo"), block("hide"), block("width", size="2"), block("down"),
+        block("repeat",
+            block("repeat", block("move", steps="7"), block("right", degrees="10"), times="36"),
+            block("right", degrees="15"), block("changeparam", amount="4"), times="24"))
+    paint = block("started",
+        block("width", size="8"),
+        block("forever",
+            block("gotomouse"),
+            block("else", condition="sc::mouseDown()"),
+            block("if", block("erase"), condition="sc::keyDown(KEY_SPACE)"),
+            block("changeparam", amount="0.3")))
+    paint["body"][1]["body"][1].update(body=[block("down")], otherwise=[block("up")])
+    return {"Pen spirograph": [spiro], "Mouse paint (Space clears)": [paint]}
+
+def style_editor(app):
+    old_build, old_draw = app.Editor.build_ui, app.Editor.draw
+
+    def walk(widget):
+        yield widget
+        for child in widget.winfo_children():
+            yield from walk(child)
+
+    def build_ui(self):
+        from tkinter import ttk
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(".", background="#f1f0f8", foreground="#282440")
+        style.configure("TButton", padding=(10, 5), relief="flat", background="#e2dff3")
+        style.map("TButton", background=[("active", "#cfc9ee")])
+        style.configure("TNotebook.Tab", padding=(12, 5))
+        self.configure(bg="#f1f0f8")
+        old_build(self)
+        for w in walk(self):
+            keys = w.keys()
+            for option in ("bg", "activebackground"):
+                if option in keys and str(w.cget(option)) in (OLD_BLUE, "#1067a5"):
+                    w.configure(**{option: HEADER if str(w.cget(option)) == OLD_BLUE else "#3a3080"})
+            if w.winfo_class() == "Menubutton" and str(w.cget("text")).startswith("Templates"):
+                menu = w.nametowidget(w.cget("menu"))
+                menu.add_separator()
+                for name, nodes in templates(app).items():
+                    menu.add_command(label=name, command=lambda n=nodes: self.load_template(
+                        app.json.loads(app.json.dumps(n))))
+
+    def draw(self, *args, **kwargs):
+        old_draw(self, *args, **kwargs)
+        c = self.canvas
+        c.delete("grid")
+        box = c.bbox("all") or (0, 0, 0, 0)
+        right, bottom = max(box[2] + 400, 2400), max(box[3] + 400, 1800)
+        for gx in range(0, int(right), 32):
+            c.create_line(gx, 0, gx, bottom, fill="#e6e7f0", tags="grid")
+        for gy in range(0, int(bottom), 32):
+            c.create_line(0, gy, right, gy, fill="#e6e7f0", tags="grid")
+        c.tag_lower("grid")
+
+    app.Editor.build_ui, app.Editor.draw = build_ui, draw

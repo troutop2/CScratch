@@ -186,7 +186,7 @@ class VisualWorkspace:
             "ui_button": ["when button", ("text",), "clicked"],
         }
         if k not in formats:
-            if f: return [self.block_specs[k][0].lower()] + [(key,) for key in f]
+            if f: return [self.block_specs[k][0].lower()] + [(str(f[key]), key) for key in f]
             return [self.block_text(b)]
         return [(str(f.get(v[0], "")), v[0]) if isinstance(v, tuple) else v for v in formats[k]]
 

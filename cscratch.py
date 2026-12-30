@@ -1,5 +1,5 @@
-"""CScratch desktop entry point."""
-from blockcpp import Editor
+import blockcpp
+import scratch_features
 
-if __name__ == "__main__":
-    Editor().mainloop()
+scratch_features.install(blockcpp)
+blockcpp.Editor().mainloop()

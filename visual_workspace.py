@@ -1,0 +1,615 @@
+"""Scratch-style canvas, palette and snapping interactions."""
+import math
+import tkinter as tk
+from tkinter import ttk, font, simpledialog
+
+
+def segments(nodes):
+    """Root scripts are consecutive nodes, with linked nodes following their head."""
+    result = []
+    for i, b in enumerate(nodes):
+        if not b.get("linked", False) or not result:
+            result.append([i, []])
+        result[-1][1].append(b)
+    return result
+
+
+def outline(x, y, w, h, hat=False):
+    r = min(7, w / 4)
+    top = [(x, y+r)]
+    if hat:
+        top += [(x+3, y+3), (x+12, y-4), (x+23, y-9), (x+37, y-11),
+                (x+51, y-10), (x+65, y-6), (x+78, y), (x+w-r, y)]
+    else:
+        top += [(x+r, y), (x+15, y), (x+19, y+4), (x+31, y+4), (x+35, y), (x+w-r, y)]
+    return top + [(x+w, y+r), (x+w, y+h-r), (x+w-r, y+h),
+                  (x+35, y+h), (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h),
+                  (x+r, y+h), (x, y+h-r)]
+
+
+class VisualWorkspace:
+    def build_palette(self, panes):
+        self.palette_pane = palette = ttk.Frame(panes, padding=5, width=215)
+        panes.add(palette, weight=0)
+        self.palette_hint = tk.Label(palette, text="Blocks", bg="#f4f5f8", fg="#555866",
+                                     font=("TkDefaultFont", 10, "bold"), pady=5)
+        self.palette_hint.pack(fill="x")
+        rail_frame = ttk.Frame(palette)
+        rail_frame.pack(side="left", fill="y")
+        rail_canvas = tk.Canvas(rail_frame, width=73, highlightthickness=0, bg="#f4f5f8")
+        rail_canvas.pack(side="left", fill="y")
+        rail_scroll = ttk.Scrollbar(rail_frame, orient="vertical", command=rail_canvas.yview)
+        rail_scroll.pack(side="right", fill="y")
+        rail_canvas.configure(yscrollcommand=rail_scroll.set)
+        rail = ttk.Frame(rail_canvas)
+        rail_canvas.create_window(0, 0, window=rail, anchor="nw")
+        rail.bind("<Configure>", lambda e: rail_canvas.configure(scrollregion=rail_canvas.bbox("all")))
+        pane = ttk.Frame(palette)
+        pane.pack(side="left", fill="both", expand=True, padx=(5, 0))
+        self.palette_category = tk.StringVar(value="Events")
+        self.palette_query = tk.StringVar()
+        ttk.Entry(pane, textvariable=self.palette_query, width=16).pack(fill="x", pady=(3, 8))
+        scroll = ttk.Scrollbar(pane, orient="vertical")
+        scroll.pack(side="right", fill="y")
+        pc = tk.Canvas(pane, width=145, highlightthickness=0, bg="#f4f5f8")
+        pc.pack(fill="both", expand=True)
+        scroll.configure(command=pc.yview)
+        pc.configure(yscrollcommand=scroll.set)
+        def populate(*args):
+            pc.delete("all")
+            query = self.palette_query.get().strip().lower()
+            cat = self.palette_category.get()
+            y = 20
+            for category, color in self.block_colors.items():
+                kinds = [(k, spec) for k, spec in self.block_specs.items()
+                         if spec[1] == category and
+                         ((query in spec[0].lower() or query in category.lower()) if query else category == cat)]
+                if not kinds: continue
+                pc.create_text(5, y-7, anchor="w", text=category, fill="#555866", font=("TkDefaultFont", 9, "bold"))
+                y += 10
+                for kind, spec in kinds:
+                    w = min(138, max(82, len(spec[0])*6.6+18))
+                    hat = kind in self.hat_kinds
+                    points = outline(4, y+10 if hat else y, w, 29, hat)
+                    pc.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
+                    pc.create_text(11, y+(25 if hat else 15), anchor="w", text=spec[0],
+                                   fill="#ffffff", font=("TkDefaultFont", 9, "bold"))
+                    y += 45 if hat else 38
+            pc.configure(scrollregion=(0, 0, 150, y+10))
+            pc.yview_moveto(0)
+        def choose(cat):
+            self.palette_category.set(cat)
+            self.palette_query.set("")
+            populate()
+        for category, color in self.block_colors.items():
+            short = {"Window & UI": "UI", "Text & Data": "Data", "2D / 3D": "Graphics"}.get(category, category)
+            button = tk.Button(rail, text="●\n" + short, fg=color, relief="flat",
+                               bg="#f4f5f8", font=("TkDefaultFont", 8, "bold"),
+                               width=7, command=lambda cat=category: choose(cat))
+            button.pack(fill="x", pady=1)
+            button.bind("<MouseWheel>", lambda e: rail_canvas.yview_scroll(-int(e.delta/120), "units"))
+            button.bind("<Button-4>", lambda e: rail_canvas.yview_scroll(-1, "units"))
+            button.bind("<Button-5>", lambda e: rail_canvas.yview_scroll(1, "units"))
+        self.palette_query.trace_add("write", populate)
+        def down(e):
+            y = pc.canvasy(e.y)
+            item = pc.find_overlapping(0, y-2, 150, y+2)
+            for ident in reversed(item):
+                tags = pc.gettags(ident)
+                if tags and tags[0].startswith("kind:"): break
+            # Block hit regions are kept separately for reliable text/polygon selection.
+            for top, bottom, kind in getattr(pc, "block_hits", []):
+                if top <= y <= bottom:
+                    self.palette_down(e, kind)
+                    return
+        old_populate = populate
+        # Rebuild hit regions with the same layout used for the palette.
+        def hits():
+            query = self.palette_query.get().strip().lower()
+            cat = self.palette_category.get()
+            y = 20
+            regions = []
+            for category in self.block_colors:
+                kinds = [(k, spec) for k, spec in self.block_specs.items()
+                         if spec[1] == category and
+                         ((query in spec[0].lower() or query in category.lower()) if query else category == cat)]
+                if not kinds: continue
+                y += 10
+                for kind, _ in kinds:
+                    size = 45 if kind in self.hat_kinds else 38
+                    regions.append((y-8 if kind in self.hat_kinds else y, y+size-4, kind))
+                    y += size
+            pc.block_hits = regions
+        def redraw(*args):
+            old_populate()
+            hits()
+        # Search updates both drawing and hit testing.
+        self.palette_query.trace_add("write", redraw)
+        pc.bind("<ButtonPress-1>", down)
+        pc.bind("<B1-Motion>", self.drag_motion)
+        pc.bind("<ButtonRelease-1>", self.palette_up)
+        pc.bind("<MouseWheel>", lambda e: pc.yview_scroll(-int(e.delta/120), "units"))
+        pc.bind("<Button-4>", lambda e: pc.yview_scroll(-1, "units"))
+        pc.bind("<Button-5>", lambda e: pc.yview_scroll(1, "units"))
+        def choose_with_hits(cat):
+            choose(cat)
+            hits()
+        # Category buttons also refresh the hit map.
+        for button, cat in zip(rail.winfo_children(), self.block_colors):
+            button.configure(command=lambda c=cat: choose_with_hits(c))
+        redraw()
+
+    @staticmethod
+    def shade(color):
+        rgb = [int(color[i:i+2], 16) for i in (1, 3, 5)]
+        return "#" + "".join(f"{int(v*.78):02x}" for v in rgb)
+
+    def ensure_layout(self):
+        x, y = 35, 45
+        for b in self.nodes:
+            if "pos" in b or b.get("linked"):
+                continue
+            b["pos"] = [x, y]
+            if b["kind"] in self.hat_kinds:
+                x += 280
+                if x > 900: x, y = 35, y+320
+            else:
+                b["linked"] = False
+                # Legacy projects have a single setup stack.
+                idx = self.nodes.index(b)
+                for following in self.nodes[idx+1:]:
+                    if following["kind"] in self.block_roots or "pos" in following: break
+                    following["linked"] = True
+                x += 280
+        for _, stack in segments(self.nodes):
+            stack[0].setdefault("pos", [35, 45])
+            stack[0].pop("linked", None)
+
+    def block_text(self, b):
+        return self.block_label(b).replace("\n", " ")
+
+    def block_parts(self, b):
+        k, f = b["kind"], b["fields"]
+        # Strings denote labels. One-element tuples denote editable fields.
+        formats = {
+            "print": ["print", ("value",)], "input": ["read into", ("name",)],
+            "declare": ["declare", ("type",), ("name",), "=", ("value",)],
+            "assign": ["set", ("name",), "to", ("value",)],
+            "increment": ["increment", ("name",)],
+            "if": ["if", ("condition",), "then"], "else": ["if", ("condition",), "then / else"],
+            "while": ["while", ("condition",)], "for": ["for", ("init",), ("condition",), ("step",)],
+            "timer": ["every", ("rate",), "ticks/s", ("name",)],
+            "receiver": ["when I receive", ("name",), "as", ("payload",)],
+            "send": ["broadcast", ("name",), "with", ("value",)],
+            "unpack": ["read", ("type",), ("name",), "from", ("payload",)],
+            "call": ["call", ("name",), ("args",)], "return": ["return", ("value",)],
+            "ui_button": ["when button", ("text",), "clicked"],
+        }
+        if k not in formats:
+            if f: return [self.block_specs[k][0].lower()] + [(key,) for key in f]
+            return [self.block_text(b)]
+        return [(str(f.get(v[0], "")), v[0]) if isinstance(v, tuple) else v for v in formats[k]]
+
+    def part_layout(self, b):
+        if not hasattr(self, "block_font"):
+            self.block_font = font.Font(root=self, family="Arial", size=10, weight="bold")
+        result = []
+        for part in self.block_parts(b):
+            editable = isinstance(part, tuple)
+            text, key = part if editable else (part, None)
+            text = text.replace("\n", " ")
+            if len(text) > 28: text = text[:27] + "…"
+            width = self.block_font.measure(text) + (14 if editable else 0)
+            result.append((text, key, width))
+        return result
+
+    def measure_block(self, b):
+        width = max(105, 20 + sum(w+5 for _, _, w in self.part_layout(b)))
+        head = 42 if b["kind"] in self.hat_kinds else 34
+        height = head
+        if "body" in b:
+            body_h = sum(self.measure_block(v)[1]-4 for v in b["body"])
+            if b["kind"] in self.hat_kinds:
+                return max([width] + [self.measure_block(v)[0] for v in b["body"]]), head + body_h
+            height += max(25, body_h) + 15
+            width = max(width, 135)
+            for child in b["body"]:
+                width = max(width, 18+self.measure_block(child)[0])
+            if "otherwise" in b:
+                other_h = sum(self.measure_block(v)[1]-4 for v in b["otherwise"])
+                height += 25 + max(25, other_h)
+                for child in b["otherwise"]:
+                    width = max(width, 18+self.measure_block(child)[0])
+        return width, height
+
+    def draw(self, animate=False):
+        if not hasattr(self, "canvas"): return
+        self.ensure_layout()
+        c = self.canvas
+        previous = {id(b): (l, t) for b, l, t, r, bot in self.block_boxes}
+        self.layout_serial = getattr(self, "layout_serial", 0) + 1
+        serial = self.layout_serial
+        c.delete("all")
+        self.rows = []
+        self.snap_zones = []
+        self.block_boxes = []
+        self.field_boxes = []
+        z = getattr(self, "zoom", 1.0)
+        max_x, max_y = max(c.winfo_width()/z, 400), max(c.winfo_height()/z, 300)
+        for _, stack in segments(self.nodes):
+            x, y = stack[0]["pos"]
+            for b in stack:
+                w, h = self.measure_block(b)
+                max_x, max_y = max(max_x, x+w+100), max(max_y, y+h+100)
+                y += h-4
+        # Dots are drawn in canvas coordinates and scroll with the scripts.
+        spacing = max(12, int(24*z))
+        for x in range(0, int(max_x*z)+1, spacing):
+            for y in range(0, int(max_y*z)+1, spacing):
+                c.create_oval(x, y, x+1.6, y+1.6, fill="#d3d6de", outline="", tags="dots")
+        def poly(points, color, tag):
+            return c.create_polygon(*[v*z for point in points for v in point], fill=color,
+                                    outline=self.shade(color), width=max(1, z), tags=(tag,))
+        def render_list(items, x, y, parent=None, key=""):
+            start = y
+            for i, b in enumerate(items):
+                w, h = self.measure_block(b)
+                kind = b["kind"]
+                color = self.block_colors[self.block_specs[kind][1]]
+                tag = "node" + str(id(b))
+                head = 42 if kind in self.hat_kinds else 34
+                head_width = max(105, 20 + sum(pw+5 for _, _, pw in self.part_layout(b)))
+                drawn_width = head_width if kind in self.hat_kinds else w
+                if "body" in b and kind not in self.hat_kinds:
+                    # The C shape leaves a cavity for nested blocks.
+                    body_h = max(25, sum(self.measure_block(v)[1]-4 for v in b["body"]))
+                    other_h = max(25, sum(self.measure_block(v)[1]-4 for v in b.get("otherwise", [])))
+                    pts = outline(x, y, w, head, kind in self.hat_kinds)
+                    pts = pts[:len(pts)-7] + [(x+w, y+head), (x+18, y+head),
+                           (x+18, y+head+body_h)]
+                    if "otherwise" in b:
+                        pts += [(x+w, y+head+body_h), (x+w, y+head+body_h+25),
+                                (x+18, y+head+body_h+25), (x+18, y+head+body_h+25+other_h)]
+                    pts += [(x+w, y+h-15), (x+w, y+h), (x+35, y+h),
+                            (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h), (x, y+h)]
+                else:
+                    pts = outline(x, y, drawn_width, head if kind in self.hat_kinds else h, kind in self.hat_kinds)
+                poly(pts, color, tag)
+                if b is self.selected:
+                    c.create_rectangle(x*z-2, (y-(11 if kind in self.hat_kinds else 0))*z-2,
+                                       (x+drawn_width)*z+2, (y+(head if kind in self.hat_kinds else h))*z+2,
+                                       outline="#ffffff", width=2, tags=(tag,))
+                px = x+9
+                for text, key, pw in self.part_layout(b):
+                    cy = y+head/2+2
+                    if key:
+                        c.create_oval(px*z, (cy-10)*z, (px+18)*z, (cy+10)*z, fill="#fff5df", outline="", tags=(tag,))
+                        c.create_oval((px+pw-18)*z, (cy-10)*z, (px+pw)*z, (cy+10)*z, fill="#fff5df", outline="", tags=(tag,))
+                        c.create_rectangle((px+9)*z, (cy-10)*z, (px+pw-9)*z, (cy+10)*z, fill="#fff5df", outline="", tags=(tag,))
+                        self.field_boxes.append((b, key, px, cy-11, px+pw, cy+11))
+                    c.create_text((px+(7 if key else 0))*z, cy*z, anchor="w", text=text,
+                                  fill="#483629" if key else "white",
+                                  font=("Arial", max(7, int(10*z)), "bold"), tags=(tag,))
+                    px += pw+5
+                self.block_boxes.append((b, x, y- (11 if kind in self.hat_kinds else 0), x+drawn_width,
+                                         y+(head if kind in self.hat_kinds else h)))
+                if parent is not None:
+                    self.snap_zones.append((items, i, x, y, w, parent))
+                if "body" in b:
+                    if kind in self.hat_kinds:
+                        render_list(b["body"], x, y+head-4, b, "body")
+                        self.snap_zones.append((b["body"], len(b["body"]), x, y+h, w, b))
+                        y += h-4
+                        if parent is not None:
+                            self.snap_zones.append((items, i+1, x, y, w, parent))
+                        continue
+                    by = y+head
+                    render_list(b["body"], x+18, by, b, "body")
+                    self.snap_zones.append((b["body"], len(b["body"]), x+18, by+body_h, w-18, b))
+                    if "otherwise" in b:
+                        oy = by+body_h+25
+                        c.create_text((x+7)*z, (by+body_h+12)*z, anchor="w", text="else",
+                                      fill="white", font=("TkDefaultFont", max(7, int(9*z)), "bold"), tags=(tag,))
+                        render_list(b["otherwise"], x+18, oy, b, "otherwise")
+                        self.snap_zones.append((b["otherwise"], len(b["otherwise"]), x+18, oy+other_h, w-18, b))
+                y += h-4
+                if parent is not None:
+                    self.snap_zones.append((items, i+1, x, y, w, parent))
+            return y-start
+        for _, stack in segments(self.nodes):
+            x, y = stack[0]["pos"]
+            render_list(stack, x, y)
+        c.configure(scrollregion=(0, 0, int(max_x*z), int(max_y*z)))
+        offsets = []
+        if animate:
+            for b, l, t, r, bot in self.block_boxes:
+                if id(b) not in previous: continue
+                ox, oy = previous[id(b)]
+                dx, dy = (ox-l)*z, (oy-t)*z
+                if 0 < abs(dx)+abs(dy) < 400:
+                    tag = "node" + str(id(b))
+                    c.move(tag, dx, dy)
+                    offsets.append((tag, dx, dy))
+        if offsets:
+            def settle(frame=1):
+                if serial != self.layout_serial: return
+                step = ((1-frame/10)**3 - (1-(frame-1)/10)**3)
+                for tag, dx, dy in offsets: c.move(tag, dx*step, dy*step)
+                if frame < 10: self.after(16, lambda: settle(frame+1))
+            self.after(16, settle)
+
+    def set_zoom(self, value):
+        self.zoom = max(0.5, min(1.8, value))
+        self.draw()
+
+    def cancel_drag(self):
+        self.drag = None
+        self.clear_drag_preview()
+
+    def canvas_double(self, e):
+        x, y = self.canvas.canvasx(e.x)/self.zoom, self.canvas.canvasy(e.y)/self.zoom
+        for b, key, l, t, r, bot in reversed(self.field_boxes):
+            if l <= x <= r and t <= y <= bot:
+                if key == "code":
+                    dialog = tk.Toplevel(self)
+                    dialog.title("Edit C++ block")
+                    dialog.geometry("720x450")
+                    dialog.transient(self)
+                    dialog.grab_set()
+                    editor = tk.Text(dialog, undo=True, wrap="none", font=("Consolas", 11))
+                    editor.pack(fill="both", expand=True, padx=8, pady=8)
+                    editor.insert("1.0", b["fields"][key])
+                    def apply():
+                        b["fields"][key] = editor.get("1.0", "end-1c")
+                        self.selected = b
+                        dialog.destroy()
+                        self.refresh(True)
+                    ttk.Button(dialog, text="Apply", command=apply).pack(pady=6)
+                    return "break"
+                value = simpledialog.askstring("Edit block", key.capitalize(), initialvalue=b["fields"][key], parent=self)
+                if value is not None:
+                    b["fields"][key] = value
+                    self.selected = b
+                    self.refresh(True)
+                return "break"
+        return "break"
+
+    def canvas_down(self, e):
+        z = self.zoom
+        x, y = self.canvas.canvasx(e.x)/z, self.canvas.canvasy(e.y)/z
+        b = next((b for b, l, t, r, bot in reversed(self.block_boxes)
+                  if l <= x <= r and t <= y <= bot), None)
+        if b:
+            self.selected = b
+            self.drag = ("block", b, e.x_root, e.y_root)
+            self.drag_offset = next(((x-l, y-t) for v, l, t, r, bot in reversed(self.block_boxes) if v is b), (0, 0))
+        else:
+            self.selected = None
+            self.drag = None
+        self.draw()
+        self.inspect()
+
+    def palette_down(self, e, kind):
+        self.drag = ("palette", kind, e.x_root, e.y_root)
+        self.drag_offset = (12, 12)
+
+    def palette_up(self, e): self.drop(e)
+    def canvas_up(self, e): self.drop(e)
+
+    def snap_target(self, x, y, b):
+        best = None
+        distance = 28
+        for items, index, sx, sy, width, parent in self.snap_zones:
+            if b["kind"] in self.block_roots: continue
+            d = abs(y-sy) + max(0, sx-x, x-(sx+width))*.6
+            if d < distance and not self.descendant(b, parent):
+                best = (items, index, sx, sy)
+                distance = d
+        # Snap below a root stack or a regular root block.
+        for start, stack in segments(self.nodes):
+            if stack[0]["kind"] in self.hat_kinds: continue
+            sx, sy = stack[0]["pos"]
+            sw = 0
+            for node in stack:
+                w, h = self.measure_block(node)
+                sw = max(sw, w)
+                sy += h-4
+            d = abs(y-sy) + max(0, sx-x, x-(sx+sw))*.6
+            if d < distance and b["kind"] not in self.block_roots and stack[-1] is not b:
+                best = (self.nodes, start+len(stack), sx, sy)
+                distance = d
+        return best
+
+    @staticmethod
+    def descendant(node, target):
+        return node is target or any(VisualWorkspace.descendant(child, target)
+            for key in ("body", "otherwise") for child in node.get(key, []))
+
+    def moving_range(self, b):
+        """Return the owning list and the slice carried by a drag."""
+        old = self.locate(b)
+        if not old: return None
+        items, index = old[1], old[2]
+        end = index + 1
+        if items is self.nodes:
+            while end < len(items) and items[end].get("linked"): end += 1
+        elif b["kind"] not in self.block_roots:
+            end = len(items)
+        return items, index, end
+
+    def over_palette(self, x, y):
+        p = self.palette_pane
+        return (p.winfo_rootx() <= x < p.winfo_rootx() + p.winfo_width()
+                and p.winfo_rooty() <= y < p.winfo_rooty() + p.winfo_height())
+
+    def stack_preview(self, b):
+        """Copy the rendered blocks at canvas scale, including nested bodies."""
+        span = self.moving_range(b)
+        if not span: return None
+        items, start, end = span
+        def descendants(node):
+            yield node
+            for key in ("body", "otherwise"):
+                for child in node.get(key, []): yield from descendants(child)
+        ids = []
+        for node in items[start:end]:
+            for child in descendants(node):
+                ids.extend(self.canvas.find_withtag("node" + str(id(child))))
+        if not ids: return None
+        bounds = self.canvas.bbox(*ids)
+        if not bounds: return None
+        left, top, right, bottom = bounds
+        preview = tk.Canvas(self.ghost, width=max(1, right-left+4), height=max(1, bottom-top+4),
+                            bg="#f5f6f8", highlightthickness=0)
+        for ident in ids:
+            kind = self.canvas.type(ident)
+            if kind not in ("polygon", "rectangle", "oval", "text", "line"): continue
+            coords = self.canvas.coords(ident)
+            coords = [v - (left-2 if i % 2 == 0 else top-2) for i, v in enumerate(coords)]
+            options = {}
+            keys = (("text", "fill", "font", "anchor", "justify", "width") if kind == "text"
+                    else ("fill", "outline", "width") if kind != "line" else ("fill", "width"))
+            for key in keys:
+                value = self.canvas.itemcget(ident, key)
+                if value: options[key] = value
+            getattr(preview, "create_" + kind)(*coords, **options)
+        preview.pack()
+        return left, top
+
+    def drag_motion(self, e):
+        if not self.drag: return
+        kind, obj, sx, sy = self.drag
+        if not self.ghost and abs(e.x_root-sx)+abs(e.y_root-sy) < 7: return
+        if not self.ghost:
+            b = self.new_block(obj) if kind == "palette" else obj
+            self.ghost = tk.Toplevel(self)
+            self.ghost.overrideredirect(True)
+            self.ghost.attributes("-topmost", True)
+            try: self.ghost.attributes("-alpha", .9)
+            except tk.TclError: pass
+            bounds = self.stack_preview(b) if kind == "block" else None
+            if bounds:
+                left, top = bounds
+                self.ghost_offset = (self.canvas.canvasx(sx-self.canvas.winfo_rootx())-left+2,
+                                     self.canvas.canvasy(sy-self.canvas.winfo_rooty())-top+2)
+            else:
+                color = self.block_colors[self.block_specs[b["kind"]][1]]
+                width = min(420, max(120, self.block_font.measure(self.block_text(b)[:48])+24))
+                hat = b["kind"] in self.hat_kinds
+                preview = tk.Canvas(self.ghost, width=width+4, height=52 if hat else 40,
+                                    bg="#f5f6f8", highlightthickness=0)
+                points = outline(2, 12 if hat else 2, width, 34, hat)
+                preview.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
+                preview.create_text(11, 29 if hat else 19, anchor="w", text=self.block_text(b)[:48],
+                                    fill="white", font=("Arial", 10, "bold"))
+                preview.pack()
+                self.ghost_offset = (12, 19)
+            self.ghost_pos = (e.x_root-self.ghost_offset[0], e.y_root-self.ghost_offset[1])
+            self.animate_ghost()
+        self.drag_pos = (e.x_root-self.ghost_offset[0], e.y_root-self.ghost_offset[1])
+        c = self.canvas
+        c.delete("drop_indicator")
+        deleting = kind == "block" and self.over_palette(e.x_root, e.y_root)
+        self.palette_hint.configure(text="Drop to delete" if deleting else "Blocks",
+                                    fg="#c0392b" if deleting else "#555866")
+        if deleting: return
+        x, y = e.x_root-c.winfo_rootx(), e.y_root-c.winfo_rooty()
+        if 0 <= x < c.winfo_width() and 0 <= y < c.winfo_height():
+            if y < 24: c.yview_scroll(-1, "units")
+            elif y > c.winfo_height()-24: c.yview_scroll(1, "units")
+            if x < 20: c.xview_scroll(-1, "units")
+            elif x > c.winfo_width()-20: c.xview_scroll(1, "units")
+            b = self.new_block(obj) if kind == "palette" else obj
+            target = self.snap_target(c.canvasx(x)/self.zoom, c.canvasy(y)/self.zoom, b)
+            if target:
+                _, _, tx, ty = target
+                c.create_line(tx*self.zoom, ty*self.zoom, (tx+130)*self.zoom, ty*self.zoom,
+                              fill="#65a5ff", width=5, tags="drop_indicator")
+
+    def animate_ghost(self):
+        if not self.ghost: return
+        x, y = self.ghost_pos
+        tx, ty = self.drag_pos or (x, y)
+        x += (tx-x)*.55
+        y += (ty-y)*.55
+        self.ghost_pos = x, y
+        self.ghost.geometry(f"+{max(0,int(x))}+{max(0,int(y))}")
+        self.ghost_timer = self.after(16, self.animate_ghost)
+
+    def clear_drag_preview(self):
+        if self.ghost_timer:
+            self.after_cancel(self.ghost_timer)
+            self.ghost_timer = None
+        if self.ghost:
+            self.ghost.destroy()
+            self.ghost = None
+        self.drag_pos = None
+        self.palette_hint.configure(text="Blocks", fg="#555866")
+        self.canvas.delete("drop_indicator")
+
+    def drop(self, e):
+        if not self.drag: return
+        kind, obj, sx, sy = self.drag
+        moved = abs(e.x_root-sx)+abs(e.y_root-sy) >= 7
+        self.clear_drag_preview()
+        self.drag = None
+        if kind == "block" and not moved: return
+        if kind == "block" and self.over_palette(e.x_root, e.y_root):
+            span = self.moving_range(obj)
+            if span:
+                items, start, end = span
+                del items[start:end]
+                self.selected = None
+                self.refresh(True)
+                self.status.configure(text="Stack deleted")
+            return
+        b = self.new_block(obj) if kind == "palette" else obj
+        c = self.canvas
+        if kind == "palette" and not moved:
+            # Clicking a palette block creates an independent script in view.
+            x, y = c.canvasx(c.winfo_width()/2)/self.zoom, c.canvasy(65)/self.zoom
+            target = None
+        else:
+            x0, y0 = e.x_root-c.winfo_rootx(), e.y_root-c.winfo_rooty()
+            if not (0 <= x0 < c.winfo_width() and 0 <= y0 < c.winfo_height()): return
+            x, y = c.canvasx(x0)/self.zoom, c.canvasy(y0)/self.zoom
+            target = self.snap_target(x, y, b)
+        old = self.locate(b)
+        old_root_index = old[2] if old and old[1] is self.nodes else None
+        moving = [b]
+        if old:
+            items, index = old[1], old[2]
+            end = index+1
+            if items is self.nodes:
+                while end < len(items) and items[end].get("linked"): end += 1
+            elif b["kind"] not in self.block_roots:
+                end = len(items)
+            moving = items[index:end]
+            if target and any(self.descendant(v, target[0]) for v in moving): return
+            if target and target[0] is items and index <= target[1] <= end: return
+            if target and target[0] is items and target[1] > end:
+                target = (target[0], target[1]-(end-index), target[2], target[3])
+            del items[index:end]
+            if items is self.nodes and index < len(items) and not items[index].get("linked"):
+                pass
+        for v in moving:
+            v.pop("pos", None)
+            v.pop("linked", None)
+        if target:
+            items, index, _, _ = target
+            if items is self.nodes:
+                for v in moving: v["linked"] = True
+                if index == 0:
+                    moving[0].pop("linked", None)
+                    moving[0]["pos"] = [max(15,x), max(25,y)]
+            items[index:index] = moving
+        else:
+            dx, dy = self.drag_offset if kind == "block" else (12, 12)
+            moving[0]["pos"] = [max(15, x-dx), max(25, y-dy)]
+            for v in moving[1:]: v["linked"] = True
+            if old_root_index is not None:
+                self.nodes[old_root_index:old_root_index] = moving
+            else:
+                self.nodes.extend(moving)
+        self.selected = b
+        self.refresh(True)

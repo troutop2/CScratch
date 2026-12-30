@@ -1,5 +1,6 @@
 """Scratch-style stage, pen and blocks for CScratch. Call install(main_module)."""
 from sensing_blocks import decode
+from project_support import workspace_registrar_name
 
 RUNTIME = r'''
 #include <rlgl.h>
@@ -475,9 +476,7 @@ def install(app):
                 source = source.replace("csinput::key(", "sc::keyDown(")
                 sprite = sprites.get(filename)
                 if sprite:
-                    import hashlib
-                    registrar = "cscratch_register_" + hashlib.sha256(
-                        filename.encode()).hexdigest()[:16]
+                    registrar = workspace_registrar_name(filename)
                     marker = "void " + registrar + "() {"
                     if marker in source:
                         source = source.replace(

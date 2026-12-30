@@ -14,6 +14,9 @@ In game projects, click the preview to give it keyboard focus. Sensing blocks re
 
 A Scratch-style, block-based C++ desktop IDE for Windows and Linux.
 
+Maintainers: see the [architecture overview](docs/ARCHITECTURE.md) and
+[beginner's guide to maintaining and extending CScratch](docs/ADDING_FEATURES.md).
+
 ## Start
 
 Install Python 3.10+ with Tkinter, then run `python cscratch.py` on Windows or `python3 cscratch.py` on Linux. Windows also has `CScratch.bat`. On Debian/Ubuntu, Tkinter is available as `python3-tk`.

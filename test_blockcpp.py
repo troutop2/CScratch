@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import shutil
@@ -15,7 +14,8 @@ from blockcpp import (make_block, generate, generate_workspaces, sample, configu
                       graphics_sample, uses_raylib, scheduler_sample, audio_sample,
                       line_buffered_command, cmake_configure_command, cmake_runtime_paths)
 from project_support import (project_name, workspace_name, workspace_dependencies, workspace_cycles,
-                             asset_name, cmake_text, write_project, VULKAN_PROBE)
+                             asset_name, cmake_text, write_project, VULKAN_PROBE,
+                             workspace_registrar_name)
 from object_model import block_available
 from svg_support import parse_svg, svg_document
 from visual_workspace import (CAP_BLOCKS, VisualWorkspace, outline, round_polygon,
@@ -206,7 +206,10 @@ class GeneratorTests(unittest.TestCase):
             "CMake Error at /usr/share/cmake/Modules/FindPackageHandleStandardArgs.cmake:233 (message):\n"
             "  Could NOT find Vulkan (missing: Vulkan_LIBRARY Vulkan_INCLUDE_DIR)\n")
         self.assertIn("Vulkan development files are missing", vulkan)
-        self.assertIn("libvulkan-dev", vulkan)
+        if os.name == "nt":
+            self.assertIn("Install the Vulkan SDK", vulkan)
+        else:
+            self.assertIn("libvulkan-dev", vulkan)
         syntax = explain_build_failure("main.cpp:12:8: error: expected ';' before '}' token")
         self.assertIn("main.cpp:12", syntax)
         self.assertIn("invalid C++ syntax", syntax)
@@ -244,7 +247,7 @@ class GeneratorTests(unittest.TestCase):
             def block_parts(self, block): return []
 
         filename = "objects/player.cpp"
-        registrar = "cscratch_register_" + hashlib.sha256(filename.encode()).hexdigest()[:16]
+        registrar = workspace_registrar_name(filename)
         app = SimpleNamespace(
             COLORS={}, RAY_BLOCKS={}, SPECS={}, Editor=DummyEditor, emit=lambda nodes, depth=1: [],
             generate=lambda nodes: "", generate_translation_unit=lambda *args: "",
@@ -325,9 +328,8 @@ class GeneratorTests(unittest.TestCase):
                 patch.object(blockcpp, "generate_translation_unit", app.generate_translation_unit):
             main, generated, cycles = app.generate_workspaces(project, scene_objects=objects)
 
-        registrar = "cscratch_register_" + hashlib.sha256(filename.encode()).hexdigest()[:16]
-        ignored_registrar = "cscratch_register_" + hashlib.sha256(
-            ignored_filename.encode()).hexdigest()[:16]
+        registrar = workspace_registrar_name(filename)
+        ignored_registrar = workspace_registrar_name(ignored_filename)
         self.assertEqual(cycles, [])
         self.assertLess(main.index(registrar + "();"), main.index("blockcpp::run();"))
         self.assertNotIn(ignored_registrar + "();", main)

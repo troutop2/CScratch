@@ -2,6 +2,13 @@
 from pathlib import Path, PurePosixPath
 import re
 import base64
+import hashlib
+
+
+def workspace_registrar_name(filename):
+    """Return the stable C++ startup function name for a source workspace."""
+    digest = hashlib.sha256(filename.encode("utf-8")).hexdigest()[:16]
+    return "cscratch_register_" + digest
 
 
 def project_name(name):

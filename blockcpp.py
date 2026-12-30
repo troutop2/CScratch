@@ -13,7 +13,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from project_support import project_name, asset_name, write_project, VULKAN_PROBE
-from project_support import workspace_name, workspace_type, workspace_dependencies, workspace_cycles
+from project_support import (workspace_name, workspace_type, workspace_dependencies,
+                             workspace_cycles, workspace_registrar_name)
 from build_diagnostics import explain_build_failure
 from scratch_export import ScratchExportError, write_sb3
 from event_runtime import RUNTIME
@@ -662,7 +663,24 @@ def flatten_nodes(nodes):
         for key in ("body", "otherwise"):
             yield from flatten_nodes(block.get(key, []))
 
+
+def selected_startup_registrars(main_blocks, registrars):
+    """Choose explicitly included scripts, or preserve the default auto-start behavior."""
+    requested = list(dict.fromkeys(
+        block["fields"].get("script", "").strip()
+        for block in flatten_nodes(main_blocks)
+        if block["kind"] == "include_script"))
+    if not requested:
+        return list(registrars.values())
+
+    missing = [filename for filename in requested if filename not in registrars]
+    if missing:
+        raise ValueError("Included script has no startup/event handler: " + ", ".join(missing))
+    return [registrars[filename] for filename in requested]
+
+
 def generate_workspaces(workspaces, main_signature="int main()", scene_objects=None, resolution=(960,720)):
+    """Generate main.cpp plus each source/header workspace for one CMake project."""
     if "main.cpp" not in workspaces:
         raise ValueError("A project must contain the main.cpp workspace.")
     dependencies = workspace_dependencies(workspaces)
@@ -683,8 +701,7 @@ def generate_workspaces(workspaces, main_signature="int main()", scene_objects=N
         else:
             generated[filename] = generate_translation_unit(blocks, None, dependencies[filename])
             if uses_events(blocks):
-                import hashlib
-                registrar = "cscratch_register_" + hashlib.sha256(filename.encode()).hexdigest()[:16]
+                registrar = workspace_registrar_name(filename)
                 declarations = [b for b in blocks if b["kind"] == "declare"]
                 setup = [b for b in blocks if b["kind"] != "declare"]
                 generated[filename] += "\n" + "\n".join(
@@ -693,17 +710,8 @@ def generate_workspaces(workspaces, main_signature="int main()", scene_objects=N
                     + emit(setup) + event_registrations(blocks) + ["}", ""])
                 registrars[filename] = registrar
         workspace["dependencies"] = dependencies[filename]
-    include_scripts = list(dict.fromkeys(
-        block["fields"].get("script", "").strip()
-        for block in flatten_nodes(workspaces["main.cpp"]["blocks"])
-        if block["kind"] == "include_script"))
-    if include_scripts:
-        missing = [name for name in include_scripts if name not in registrars]
-        if missing:
-            raise ValueError("Included script has no startup/event handler: " + ", ".join(missing))
-        selected_registrars = [registrars[name] for name in include_scripts]
-    else:
-        selected_registrars = list(registrars.values())
+    selected_registrars = selected_startup_registrars(
+        workspaces["main.cpp"]["blocks"], registrars)
     if selected_registrars:
         marker = main_signature + " {"
         if marker not in main_source:

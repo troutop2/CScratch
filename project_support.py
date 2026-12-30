@@ -15,6 +15,108 @@ def project_name(name):
         raise ValueError("Use a C++ source, header, or shader file extension.")
     return name
 
+
+def workspace_name(name):
+    if name == "main.cpp":
+        return name
+    project_name(name)
+    if Path(name).suffix.lower() not in (".cpp", ".h", ".hpp"):
+        raise ValueError("Visual workspaces must be .cpp, .h, or .hpp files.")
+    if Path(name).name.lower() == "main.cpp":
+        raise ValueError("The main workspace must be named main.cpp.")
+    return name
+
+
+def workspace_type(name):
+    if name == "main.cpp":
+        return "main"
+    return "header" if Path(name).suffix.lower() in (".h", ".hpp") else "source"
+
+
+def workspace_dependencies(workspaces):
+    headers = [name for name in workspaces
+               if Path(name).suffix.lower() in (".h", ".hpp")]
+    declared = {}
+
+    def visit(nodes):
+        for block in nodes:
+            fields = block.get("fields", {})
+            kind = block.get("kind")
+            symbol = fields.get("name") if kind in ("class_def", "enum_def", "alias", "object_def") else None
+            if kind == "struct":
+                match = re.search(r"\b(?:struct|class)\s+([A-Za-z_]\w*)", fields.get("signature", ""))
+                symbol = match.group(1) if match else None
+            if symbol:
+                declared.setdefault(symbol, []).append(current_header)
+            for key in ("body", "otherwise"):
+                visit(block.get(key, []))
+
+    for current_header in headers:
+        visit(workspaces[current_header].get("blocks", []))
+
+    result = {}
+    for filename, workspace in workspaces.items():
+        dependencies = []
+        if Path(filename).suffix.lower() == ".cpp":
+            stem = str(Path(filename).with_suffix(""))
+            for candidate in (stem + ".hpp", stem + ".h"):
+                if candidate in headers:
+                    dependencies.append(candidate)
+                    break
+        texts = []
+
+        def collect(nodes):
+            for block in nodes:
+                fields = block.get("fields", {})
+                texts.extend(str(value) for value in fields.values())
+                if block.get("kind") == "include":
+                    include_name = str(fields.get("header", "")).strip(" <>\"")
+                    if include_name in headers and include_name != filename:
+                        dependencies.append(include_name)
+                for key in ("body", "otherwise"):
+                    collect(block.get(key, []))
+
+        collect(workspace.get("blocks", []))
+        combined = "\n".join(texts)
+        for symbol, owners in declared.items():
+            if re.search(r"\b" + re.escape(symbol) + r"\b", combined):
+                dependencies.extend(owner for owner in owners if owner != filename)
+        result[filename] = list(dict.fromkeys(dependency for dependency in dependencies
+                                               if dependency != filename))
+    return result
+
+
+def workspace_cycles(dependencies, workspaces):
+    headers = [name for name in workspaces
+               if Path(name).suffix.lower() in (".h", ".hpp")]
+    header_names = set(headers)
+    graph = {name: [dep for dep in dependencies.get(name, []) if dep in header_names]
+             for name in headers}
+    cycles, seen, active, stack = [], set(), set(), []
+
+    def visit(name):
+        if name in active:
+            cycle = stack[stack.index(name):] + [name]
+            key = frozenset(cycle[:-1])
+            if key not in seen:
+                seen.add(key)
+                cycles.append(cycle)
+            return
+        if name in seen:
+            return
+        active.add(name)
+        stack.append(name)
+        for dependency in graph[name]:
+            visit(dependency)
+        stack.pop()
+        active.remove(name)
+        seen.add(name)
+
+    for name in graph:
+        visit(name)
+    return cycles
+
+
 def asset_name(name):
     p = PurePosixPath(name)
     allowed = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".wav", ".ogg", ".mp3",

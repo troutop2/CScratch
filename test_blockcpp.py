@@ -4,15 +4,73 @@ import subprocess
 import tempfile
 import unittest
 
-from blockcpp import (make_block, generate, sample, configured, event_sample, graphics_sample,
-                      uses_raylib, scheduler_sample, audio_sample)
-from project_support import project_name, asset_name, cmake_text, write_project, VULKAN_PROBE
+from blockcpp import (make_block, generate, generate_workspaces, sample, configured, event_sample,
+                      graphics_sample, uses_raylib, scheduler_sample, audio_sample)
+from project_support import (project_name, workspace_name, workspace_dependencies, workspace_cycles,
+                             asset_name, cmake_text, write_project, VULKAN_PROBE)
+from object_model import block_available
 from svg_support import parse_svg, svg_document
 from visual_workspace import CAP_BLOCKS, outline, segments
 import base64
 
 
 class GeneratorTests(unittest.TestCase):
+    def test_dimension_aware_objects(self):
+        sprite = configured("object_def", name="Sprite", category="2D Sprite", dimension="2D")
+        sprite["body"] = [configured("member", type="int", name="frames", value="4")]
+        model = configured("object_def", name="Model", category="3D Model", dimension="3D")
+        camera = configured("object_def", name="SceneCamera", category="Camera", dimension="3D")
+        light = configured("object_def", name="KeyLight", category="Light", dimension="3D")
+        table = configured("object_def", name="Records", category="Table / Data",
+                           dimension="Non-spatial")
+        main = [
+            configured("declare", type="Sprite", name="sprite", value=""),
+            configured("declare", type="Model", name="model", value=""),
+            configured("declare", type="SceneCamera", name="camera", value=""),
+            configured("declare", type="KeyLight", name="light", value=""),
+            configured("declare", type="Records", name="records", value=""),
+            configured("object_set_x2d", target="sprite", value="100"),
+            configured("object_change_y2d", target="sprite", value="10"),
+            configured("object_rotate2d", target="sprite", degrees="15"),
+            configured("object_position3d", target="model", x="100", y="50", z="20"),
+            configured("object_rotate3d", target="model", x="1", y="2", z="3"),
+            configured("object_scale3d", target="model", x="2", y="2", z="2"),
+            configured("object_camera_target", target="camera", x="0", y="1", z="0", fov="60"),
+            configured("object_light", target="light", intensity="2", color='"blue"'),
+            configured("object_table_value", target="records", index="0", value='"row"'),
+        ]
+        workspaces = {
+            "main.cpp": {"type": "main", "blocks": main},
+            "objects.hpp": {"type": "header", "blocks": [sprite, model, camera, light]},
+            "records.hpp": {"type": "header", "blocks": [table]},
+        }
+        source, generated, _ = generate_workspaces(workspaces)
+        self.assertIn('#include "objects.hpp"', source)
+        self.assertIn('#include "records.hpp"', source)
+        self.assertIn("class Sprite : public cscratch::Object2D", generated["objects.hpp"])
+        self.assertIn("class Model : public cscratch::Object3D", generated["objects.hpp"])
+        self.assertIn("class SceneCamera : public cscratch::Camera", generated["objects.hpp"])
+        self.assertIn("class KeyLight : public cscratch::Light", generated["objects.hpp"])
+        self.assertIn("int frames = 4;", generated["objects.hpp"])
+        self.assertIn("sprite.x = 100;", source)
+        self.assertIn("model.rotation_z += 3;", source)
+        self.assertIn("ObjectBackend", generated["objects.hpp"])
+        self.assertTrue(block_available("object_position3d", "3D Model"))
+        self.assertFalse(block_available("object_position3d", "2D Sprite"))
+        self.assertTrue(block_available("object_audio", "Audio Source"))
+        self.assertFalse(block_available("object_audio", "3D Model"))
+        self.assertTrue(block_available("object_light", "Light"))
+        self.assertFalse(block_available("object_light", "3D Model"))
+
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        if compiler:
+            with tempfile.TemporaryDirectory() as folder:
+                write_project(folder, source, generated, False)
+                executable = os.path.join(folder, "program")
+                subprocess.run([compiler, "-std=c++17", os.path.join(folder, "main.cpp"),
+                                "-o", executable], check=True, capture_output=True)
+                subprocess.run([executable], check=True, capture_output=True, timeout=10)
+
     def test_graphics_blocks(self):
         nodes = graphics_sample()
         self.assertTrue(uses_raylib(nodes))
@@ -80,6 +138,61 @@ class GeneratorTests(unittest.TestCase):
         ])
         self.assertEqual([[block["kind"] for block in stack] for _, stack in stacks],
                          [["print", "return"], ["print"]])
+
+    def test_multi_file_workspaces(self):
+        player = configured("class_def", name="Player")
+        public = configured("access", level="public")
+        public["body"] = [configured("method_decl", type="void", name="jump")]
+        private = configured("access", level="private")
+        private["body"] = [configured("member", type="int", name="health", value="100")]
+        player["body"] = [public, private]
+        base = configured("class_def", name="Base")
+        player["fields"]["inherits"] = "public Base"
+        implementation = configured("method_impl", type="void", class_name="Player", name="jump")
+        implementation["body"] = [configured("print", value='"jumped"')]
+        explicit_include = configured("include", header="player.hpp")
+        main = [configured("declare", type="Player", name="player", value=""),
+                configured("call", name="player.jump", args="")]
+        workspaces = {
+            "main.cpp": {"type": "main", "blocks": main},
+            "player.hpp": {"type": "header", "blocks": [player]},
+            "player.cpp": {"type": "source", "blocks": [explicit_include, implementation]},
+            "base.hpp": {"type": "header", "blocks": [base]},
+            "unused.hpp": {"type": "header", "blocks": [configured("class_def", name="Unused")]},
+        }
+        dependencies = workspace_dependencies(workspaces)
+        self.assertEqual(dependencies["main.cpp"], ["player.hpp"])
+        self.assertEqual(dependencies["player.cpp"], ["player.hpp"])
+        self.assertEqual(dependencies["player.hpp"], ["base.hpp"])
+        main_source, generated, cycles = generate_workspaces(workspaces)
+        self.assertIn('#include "player.hpp"', main_source)
+        self.assertNotIn("unused.hpp", main_source)
+        self.assertIn("#pragma once", generated["player.hpp"])
+        self.assertIn("void jump();", generated["player.hpp"])
+        self.assertIn("int health = 100;", generated["player.hpp"])
+        self.assertIn("void Player::jump()", generated["player.cpp"])
+        self.assertEqual(generated["player.cpp"].count('#include "player.hpp"'), 1)
+        self.assertEqual(cycles, [])
+        self.assertEqual(workspace_name("player.hpp"), "player.hpp")
+        with self.assertRaises(ValueError):
+            workspace_name("player.txt")
+
+        with tempfile.TemporaryDirectory() as folder:
+            write_project(folder, main_source, generated, False)
+            with open(os.path.join(folder, "CMakeLists.txt"), encoding="utf-8") as source:
+                self.assertIn('"player.cpp"', source.read())
+            compiler = shutil.which("g++") or shutil.which("clang++")
+            if compiler:
+                exe = os.path.join(folder, "program")
+                subprocess.run([compiler, "-std=c++17", os.path.join(folder, "main.cpp"),
+                                os.path.join(folder, "player.cpp"), "-o", exe],
+                               check=True, capture_output=True)
+                result = subprocess.run([exe], check=True, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.stdout.splitlines(), ["jumped"])
+
+        cyclic = {"a.hpp": {"blocks": []}, "b.hpp": {"blocks": []}}
+        self.assertEqual(workspace_cycles({"a.hpp": ["b.hpp"], "b.hpp": ["a.hpp"]}, cyclic),
+                         [["a.hpp", "b.hpp", "a.hpp"]])
 
     @unittest.skipUnless(shutil.which("g++") or shutil.which("clang++"), "Compiler unavailable")
     def test_event_runtime(self):

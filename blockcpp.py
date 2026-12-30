@@ -11,10 +11,13 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from project_support import project_name, asset_name, write_project, VULKAN_PROBE
+from project_support import workspace_name, workspace_type, workspace_dependencies, workspace_cycles
 from event_runtime import RUNTIME
 from visual_workspace import VisualWorkspace
 from ray_blocks import RAY_BLOCKS, BUTTON_FIELDS, BUTTON_HELPER, TEXT_HELPER, ASSET_HELPER, TONE_HELPER
 from vector_editor import VectorEditor
+from object_model import (BLOCK_DIMENSIONS, OBJECT_CATEGORIES, OBJECT_PREAMBLE, block_available,
+                          object_declaration, object_statement)
 
 # Fields are editable C++ expressions or text. Bodies contain nested blocks.
 SPECS = {
@@ -56,6 +59,46 @@ SPECS = {
     "prototype": ("Function declaration", "Functions", {"signature": "void work()"}, False),
     "global": ("Global declaration", "Advanced", {"code": "int counter = 0;"}, False),
     "struct": ("Struct / class", "Advanced", {"signature": "struct App"}, True),
+    "class_def": ("Class", "Types", {"name": "Player", "inherits": ""}, True),
+    "enum_def": ("Enum", "Types", {"name": "State", "values": "Idle, Running", "scoped": "true"}, False),
+    "access": ("Access section", "Types", {"level": "public"}, True),
+    "member": ("Member variable", "Types", {"type": "int", "name": "health", "value": ""}, False),
+    "method_decl": ("Method declaration", "Types", {"type": "void", "name": "jump", "params": "", "qualifiers": ""}, False),
+    "method_impl": ("Method implementation", "Types",
+                    {"type": "void", "class_name": "Player", "name": "jump", "params": "", "qualifiers": ""}, True),
+    "constant": ("Constant", "Types", {"type": "int", "name": "max_health", "value": "100"}, False),
+    "alias": ("Type alias", "Types", {"name": "Health", "type": "int"}, False),
+    "object_def": ("Define object", "Types",
+                   {"name": "Sprite", "category": "2D Sprite", "dimension": "2D"}, True),
+    "object_set_x2d": ("Set 2D X position", "2D / 3D", {"target": "sprite", "value": "100"}, False),
+    "object_change_y2d": ("Change 2D Y position", "2D / 3D", {"target": "sprite", "value": "10"}, False),
+    "object_rotate2d": ("Rotate 2D object", "2D / 3D", {"target": "sprite", "degrees": "15"}, False),
+    "object_scale2d": ("Set 2D scale", "2D / 3D", {"target": "sprite", "x": "1.0", "y": "1.0"}, False),
+    "object_opacity2d": ("Set 2D opacity", "2D / 3D", {"target": "sprite", "value": "1.0"}, False),
+    "object_animation2d": ("Set 2D animation", "2D / 3D", {"target": "sprite", "value": '"idle"'}, False),
+    "object_layer2d": ("Set 2D layer", "2D / 3D", {"target": "sprite", "value": "0"}, False),
+    "object_position3d": ("Set 3D position", "2D / 3D",
+                          {"target": "model", "x": "100", "y": "50", "z": "20"}, False),
+    "object_rotate3d": ("Rotate around 3D axes", "2D / 3D",
+                        {"target": "model", "x": "0", "y": "15", "z": "0"}, False),
+    "object_scale3d": ("Set 3D scale", "2D / 3D",
+                       {"target": "model", "x": "1.0", "y": "1.0", "z": "1.0"}, False),
+    "object_material3d": ("Set 3D material", "2D / 3D", {"target": "model", "value": '"default"'}, False),
+    "object_mesh3d": ("Set 3D mesh", "2D / 3D", {"target": "model", "value": '"mesh.obj"'}, False),
+    "object_lighting3d": ("Set 3D lighting", "2D / 3D", {"target": "model", "value": '"default"'}, False),
+    "object_visibility": ("Set object visibility", "2D / 3D", {"target": "object", "value": "true"}, False),
+    "object_collision": ("Set object collision", "2D / 3D", {"target": "object", "value": "false"}, False),
+    "object_texture": ("Set object texture", "2D / 3D", {"target": "object", "value": '"texture.png"'}, False),
+    "object_audio": ("Set audio source", "2D / 3D",
+                     {"target": "audio", "asset": '"sound.ogg"', "volume": "1.0",
+                      "pitch": "1.0", "looping": "false"}, False),
+    "object_ui_text": ("Set UI text", "2D / 3D", {"target": "button", "value": '"Start"'}, False),
+    "object_table_value": ("Set table value", "2D / 3D",
+                           {"target": "table", "index": "0", "value": '"value"'}, False),
+    "object_light": ("Set light properties", "2D / 3D",
+                     {"target": "light", "intensity": "1.0", "color": '"white"'}, False),
+    "object_camera_target": ("Set camera target", "2D / 3D",
+                             {"target": "camera", "x": "0", "y": "0", "z": "0", "fov": "45.0"}, False),
     "vulkan": ("Vulkan call", "Vulkan", {"code": "vkDeviceWaitIdle(device);"}, False),
     "include": ("Include header", "Advanced", {"header": "vector"}, False),
     "raw": ("C++ statement", "Advanced", {"code": "// your code"}, False),
@@ -216,11 +259,63 @@ def label(b):
     if k == "range": return "For each  " + f["item"] + " : " + f["range"]
     if k == "function": return f["type"] + " " + f["name"] + "(" + f["params"] + ")"
     if k == "call": return f["name"] + "(" + f["args"] + ")"
+    if k == "class_def": return "class " + f["name"] + (" : " + f["inherits"] if f["inherits"] else "")
+    if k == "object_def": return f["category"] + " " + f["name"] + " (" + f["dimension"] + ")"
+    if k == "enum_def": return ("enum class " if f["scoped"] == "true" else "enum ") + f["name"]
+    if k == "access": return f["level"] + ":"
+    if k == "member": return f["type"] + " " + f["name"]
+    if k in ("method_decl", "method_impl"):
+        owner = f.get("class_name", "")
+        return f["type"] + " " + ((owner + "::") if owner else "") + f["name"] + "(" + f["params"] + ")"
+    if k == "constant": return "inline constexpr " + f["type"] + " " + f["name"]
+    if k == "alias": return "using " + f["name"] + " = " + f["type"]
     if k == "return": return "Return " + f["value"]
     if k == "include": return "#include <" + f["header"] + ">"
     if k in ("raw", "global", "vulkan"): return f["code"]
     if k in ("struct", "prototype"): return f["signature"]
     return SPECS[k][0]
+
+def member_declaration(fields):
+    return fields["type"] + " " + fields["name"] + (" = " + fields["value"] if fields["value"] else "") + ";"
+
+def method_declaration(fields):
+    qualifiers = (" " + fields["qualifiers"].strip()) if fields.get("qualifiers", "").strip() else ""
+    return fields["type"] + " " + fields["name"] + "(" + fields["params"] + ")" + qualifiers + ";"
+
+def class_members(nodes, depth=1):
+    lines = []
+    pad = "    " * depth
+    for block in nodes:
+        kind, fields = block["kind"], block["fields"]
+        if kind == "access":
+            lines.append("    " * max(0, depth - 1) + fields["level"] + ":")
+            lines.extend(class_members(block["body"], depth))
+        elif kind == "member":
+            lines.append(pad + member_declaration(fields))
+        elif kind == "declare":
+            lines.extend(emit([block], depth))
+        elif kind == "method_decl":
+            lines.append(pad + method_declaration(fields))
+        elif kind == "prototype":
+            lines.append(pad + fields["signature"].rstrip(";") + ";")
+        elif kind in ("raw", "vulkan"):
+            lines.extend(pad + line for line in fields["code"].splitlines())
+    return lines
+
+def class_definition(block):
+    kind, fields = block["kind"], block["fields"]
+    if kind == "class_def":
+        inherit = " : " + fields["inherits"] if fields["inherits"].strip() else ""
+        signature = "class " + fields["name"] + inherit
+    else:
+        signature = fields["signature"]
+    return [signature + " {", *class_members(block["body"]), "};", ""]
+
+def enum_definition(fields):
+    keyword = "enum class" if fields["scoped"] == "true" else "enum"
+    values = [value.strip() for value in fields["values"].split(",") if value.strip()]
+    body = ",\n".join("    " + value for value in values)
+    return keyword + " " + fields["name"] + " {\n" + body + "\n};"
 
 def emit(nodes, depth=1):
     lines = []
@@ -234,6 +329,8 @@ def emit(nodes, depth=1):
         elif k == "assign": s = f["name"] + " = " + f["value"] + ";"
         elif k == "increment": s = "++" + f["name"] + ";"
         elif k == "call": s = f["name"] + "(" + f["args"] + ");"
+        elif k == "member": s = member_declaration(f)
+        elif k == "method_decl": s = method_declaration(f)
         elif k == "return": s = "return" + (" " + f["value"] if f["value"] else "") + ";"
         elif k == "break": s = "break;"
         elif k == "continue": s = "continue;"
@@ -263,6 +360,7 @@ def emit(nodes, depth=1):
             lines.append(pad + "}")
             continue
         elif k in RAY_BLOCKS: s = RAY_BLOCKS[k][3].format_map(f)
+        elif k in BLOCK_DIMENSIONS: s = object_statement(k, f)
         elif k == "ui_button":
             lines.append(pad + "if (blockcppButton(" + f["bounds"] + ", " + f["text"] + ", " + f["size"] + ")) {")
             lines.extend(emit(b["body"], depth + 1))
@@ -326,15 +424,40 @@ def event_registrations(nodes):
             lines.append("    }")
     return lines
 
+def include_directive(header):
+    header = str(header).strip()
+    if header.startswith(("<", '"')) and header.endswith((">", '"')):
+        return "#include " + header
+    if Path(header).suffix.lower() in (".h", ".hpp", ".cpp", ".cc", ".cxx"):
+        return '#include "' + header + '"'
+    return "#include <" + header + ">"
+
 def generate(nodes, main_signature="int main()"):
+    return generate_translation_unit(nodes, main_signature)
+
+def generate_translation_unit(nodes, main_signature="int main()", extra_includes=()):
     headers = ["iostream", "string"]
+    if any_kind(nodes, "object_def"): headers.append("vector")
     if any_kind(nodes, "file_open"): headers.append("fstream")
     ray = uses_raylib(nodes)
     if ray: headers.append("raylib.h")
-    for b in nodes:
-        if b["kind"] == "include" and b["fields"]["header"] not in headers:
-            headers.append(b["fields"]["header"])
-    lines = ["#include <" + h + ">" for h in headers] + [""]
+    lines = ["#include <" + h + ">" for h in headers]
+    existing = {h.strip(' <>\"') for h in headers}
+    for block in flatten_nodes(nodes):
+        if block["kind"] == "include":
+            header = block["fields"]["header"]
+            normalized = header.strip(' <>\"')
+            if normalized not in existing:
+                lines.append(include_directive(header))
+                existing.add(normalized)
+    for header in extra_includes:
+        normalized = str(header).strip(' <>\"')
+        if normalized not in existing:
+            lines.append(include_directive(header))
+            existing.add(normalized)
+    lines.append("")
+    if any_kind(nodes, "object_def"):
+        lines.extend([OBJECT_PREAMBLE, ""])
     has_events = uses_events(nodes)
     if has_events:
         lines.extend([RUNTIME, ""])
@@ -350,44 +473,128 @@ def generate(nodes, main_signature="int main()"):
         k, f = b["kind"], b["fields"]
         if k == "global": lines.extend([f["code"], ""])
         elif k == "prototype": lines.append(f["signature"].rstrip(";") + ";")
-        elif k == "struct":
-            lines.append(f["signature"] + " {")
-            for member in b["body"]:
-                if member["kind"] in ("raw", "vulkan"):
-                    lines.extend("    " + line for line in member["fields"]["code"].splitlines())
-                elif member["kind"] == "declare":
-                    lines.extend(emit([member], 1))
-            lines.extend(["};", ""])
+        elif k in ("struct", "class_def"): lines.extend(class_definition(b))
+        elif k == "object_def": lines.extend(object_declaration(b, class_members))
+        elif k == "enum_def": lines.extend([enum_definition(f), ""])
+        elif k == "constant": lines.extend(["inline constexpr " + f["type"] + " " + f["name"] + " = " + f["value"] + ";", ""])
+        elif k == "alias": lines.extend(["using " + f["name"] + " = " + f["type"] + ";", ""])
     for b in nodes:
         if b["kind"] == "function":
             f = b["fields"]
             lines.append(f["type"] + " " + f["name"] + "(" + f["params"] + ") {")
             lines.extend(emit(b["body"]))
             lines.extend(["}", ""])
-    lines.append(main_signature + " {")
-    lines.extend(emit(nodes))
-    if has_events:
-        lines.extend(event_registrations(nodes))
-        lines.append("    blockcpp::run();")
-        for b in nodes:
-            if b["kind"] == "ended":
-                lines.append("    {")
-                lines.extend(emit(b["body"], 2))
-                lines.append("    }")
-    lines.extend(["    return 0;", "}", ""])
+        elif b["kind"] == "method_impl":
+            f = b["fields"]
+            qualifiers = (" " + f["qualifiers"].strip()) if f.get("qualifiers", "").strip() else ""
+            lines.append(f["type"] + " " + f["class_name"] + "::" + f["name"] + "(" + f["params"] + ")" + qualifiers + " {")
+            lines.extend(emit(b["body"]))
+            lines.extend(["}", ""])
+    if main_signature is not None:
+        lines.append(main_signature + " {")
+        lines.extend(emit(nodes))
+        if has_events:
+            lines.extend(event_registrations(nodes))
+            lines.append("    blockcpp::run();")
+            for b in nodes:
+                if b["kind"] == "ended":
+                    lines.append("    {")
+                    lines.extend(emit(b["body"], 2))
+                    lines.append("    }")
+        lines.extend(["    return 0;", "}", ""])
     return "\n".join(lines)
+
+def generate_header(nodes, extra_includes=()):
+    has_objects = any(block["kind"] == "object_def" for block in nodes)
+    headers = []
+    for block in nodes:
+        if block["kind"] == "include":
+            header = block["fields"]["header"]
+            if header not in headers:
+                headers.append(header)
+    lines = ["#pragma once"]
+    if has_objects:
+        headers.extend(header for header in ("string", "vector") if header not in headers)
+    existing = {str(header).strip(' <>\"') for header in headers}
+    lines.extend(include_directive(header) for header in headers)
+    lines.extend(include_directive(header) for header in extra_includes
+                 if str(header).strip(' <>\"') not in existing)
+    lines.append("")
+    if has_objects:
+        lines.extend([OBJECT_PREAMBLE, ""])
+    for block in nodes:
+        kind, fields = block["kind"], block["fields"]
+        if kind in ("struct", "class_def"):
+            lines.extend(class_definition(block))
+        elif kind == "object_def":
+            lines.extend(object_declaration(block, class_members))
+        elif kind == "enum_def":
+            lines.extend([enum_definition(fields), ""])
+        elif kind == "constant":
+            lines.extend(["inline constexpr " + fields["type"] + " " + fields["name"] + " = " + fields["value"] + ";", ""])
+        elif kind == "alias":
+            lines.extend(["using " + fields["name"] + " = " + fields["type"] + ";", ""])
+        elif kind == "prototype":
+            lines.extend([fields["signature"].rstrip(";") + ";", ""])
+        elif kind == "function":
+            lines.extend([fields["type"] + " " + fields["name"] + "(" + fields["params"] + ");", ""])
+        elif kind in ("global", "raw"):
+            lines.extend([fields.get("code", ""), ""])
+    return "\n".join(lines)
+
+def append_project_includes(source, includes, nodes):
+    declared = {str(block.get("fields", {}).get("header", "")).strip(' <>\"')
+                for block in flatten_nodes(nodes) if block["kind"] == "include"}
+    lines = source.splitlines()
+    insert_at = 0
+    while insert_at < len(lines) and lines[insert_at].startswith("#include "):
+        insert_at += 1
+    additions = [include_directive(name) for name in includes
+                 if name not in declared and name not in {
+                     line.removeprefix("#include ").strip(' <>\"')
+                     for line in lines if line.startswith("#include ")}]
+    lines[insert_at:insert_at] = additions
+    return "\n".join(lines) + ("\n" if source.endswith("\n") else "")
+
+def flatten_nodes(nodes):
+    for block in nodes:
+        yield block
+        for key in ("body", "otherwise"):
+            yield from flatten_nodes(block.get(key, []))
+
+def generate_workspaces(workspaces, main_signature="int main()"):
+    if "main.cpp" not in workspaces:
+        raise ValueError("A project must contain the main.cpp workspace.")
+    dependencies = workspace_dependencies(workspaces)
+    main_blocks = workspaces["main.cpp"]["blocks"]
+    main_source = append_project_includes(
+        generate(main_blocks, main_signature), dependencies["main.cpp"], main_blocks)
+    generated = {}
+    for filename, workspace in workspaces.items():
+        if filename == "main.cpp":
+            continue
+        blocks = workspace["blocks"]
+        if workspace_type(filename) == "header":
+            generated[filename] = generate_header(blocks, dependencies[filename])
+        else:
+            generated[filename] = generate_translation_unit(blocks, None, dependencies[filename])
+        workspace["dependencies"] = dependencies[filename]
+    workspaces["main.cpp"]["dependencies"] = dependencies["main.cpp"]
+    return main_source, generated, workspace_cycles(dependencies, workspaces)
 
 COLORS = {"Events": "#d99500", "Control": "#e68a00", "Variables": "#e77716",
           "Functions": "#d94e73", "Output": "#397fce", "Text & Data": "#479a55",
           "Window & UI": "#368e99", "2D / 3D": "#5271c4", "Audio": "#b24bb4",
-          "Vulkan": "#a44864", "Advanced": "#596779"}
-ROOT_ONLY = {"function", "include", "global", "prototype", "struct"} | HATS
+          "Vulkan": "#a44864", "Advanced": "#596779", "Types": "#7d5ab5"}
+ROOT_ONLY = {"function", "include", "global", "prototype", "struct", "class_def", "object_def",
+             "enum_def", "constant", "alias", "method_impl"} | HATS
 
 class Editor(VisualWorkspace, tk.Tk):
     block_specs = SPECS
     block_colors = COLORS
     block_roots = ROOT_ONLY
     hat_kinds = HATS
+    object_context_values = ("All object types", *OBJECT_CATEGORIES)
     block_label = staticmethod(label)
     new_block = staticmethod(make_block)
 
@@ -404,6 +611,10 @@ class Editor(VisualWorkspace, tk.Tk):
         self.geometry("1200x790")
         self.minsize(860, 580)
         self.nodes = visual_sample()
+        self.active_workspace = "main.cpp"
+        self.workspaces = {"main.cpp": {"type": "main", "blocks": self.nodes, "dependencies": []}}
+        self.workspace_pages = {}
+        self.workspace_canvases = {}
         self.selected = None
         self.path = None
         self.compiler = "Auto"
@@ -496,27 +707,14 @@ class Editor(VisualWorkspace, tk.Tk):
                           ("100%", lambda: self.set_zoom(1.0)),
                           ("+", lambda: self.set_zoom(self.zoom * 1.2))]:
             ttk.Button(tools, text=title, command=fn, width=7).pack(side="left", padx=1)
-        canvasframe = ttk.Frame(middle)
-        canvasframe.pack(fill="both", expand=True)
-        canvasframe.rowconfigure(0, weight=1)
-        canvasframe.columnconfigure(0, weight=1)
-        self.canvas = tk.Canvas(canvasframe, bg="#f5f6f8", highlightthickness=0)
-        scroll = ttk.Scrollbar(canvasframe, orient="vertical", command=self.canvas.yview)
-        horizontal = ttk.Scrollbar(canvasframe, orient="horizontal", command=self.canvas.xview)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
-        horizontal.grid(row=1, column=0, sticky="ew")
-        self.canvas.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
-        self.canvas.bind("<Configure>", lambda e: self.draw())
-        self.canvas.bind("<ButtonPress-1>", self.canvas_down)
-        self.canvas.bind("<Double-Button-1>", self.canvas_double)
-        self.canvas.bind("<B1-Motion>", self.drag_motion)
-        self.canvas.bind("<ButtonRelease-1>", self.canvas_up)
-        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-int(e.delta/120), "units"))
-        self.canvas.bind("<Button-4>", lambda e: self.canvas.yview_scroll(-1, "units"))
-        self.canvas.bind("<Button-5>", lambda e: self.canvas.yview_scroll(1, "units"))
-        self.canvas.bind("<ButtonPress-2>", lambda e: self.canvas.scan_mark(e.x, e.y))
-        self.canvas.bind("<B2-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
+        ttk.Button(tools, text="New file", command=self.add_workspace).pack(side="right", padx=2)
+        ttk.Button(tools, text="Rename", command=self.rename_workspace).pack(side="right", padx=2)
+        ttk.Button(tools, text="Delete file", command=self.delete_workspace).pack(side="right", padx=2)
+        self.workspace_tabs = ttk.Notebook(middle)
+        self.workspace_tabs.pack(fill="both", expand=True)
+        self.workspace_tabs.bind("<<NotebookTabChanged>>", self.on_workspace_tab_changed)
+        self.add_workspace_page("main.cpp")
+        self.canvas = self.workspace_canvases["main.cpp"]
         self.inspector = ttk.LabelFrame(middle, text="Block properties", padding=8)
         self.properties_visible = False
         self.source_pane = right = ttk.Frame(panes, padding=6)
@@ -546,6 +744,140 @@ class Editor(VisualWorkspace, tk.Tk):
 
         self.bind("<Control-s>", lambda e: self.save())
 
+    @staticmethod
+    def workspace_tab_label(name):
+        if name == "main.cpp": return "main.cpp"
+        kind = workspace_type(name)
+        return ("H  " if kind == "header" else "C++  ") + Path(name).name
+
+    def palette_kind_available(self, kind):
+        return block_available(kind, self.object_context_var.get())
+
+    def add_workspace_page(self, name):
+        page = ttk.Frame(self.workspace_tabs)
+        self.workspace_tabs.add(page, text=self.workspace_tab_label(name))
+        canvasframe = ttk.Frame(page)
+        canvasframe.pack(fill="both", expand=True)
+        canvasframe.rowconfigure(0, weight=1)
+        canvasframe.columnconfigure(0, weight=1)
+        canvas = tk.Canvas(canvasframe, bg="#f5f6f8", highlightthickness=0)
+        scroll = ttk.Scrollbar(canvasframe, orient="vertical", command=canvas.yview)
+        horizontal = ttk.Scrollbar(canvasframe, orient="horizontal", command=canvas.xview)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        canvas.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        canvas.bind("<Configure>", lambda _event, c=canvas: self.draw() if c is self.canvas else None)
+        canvas.bind("<ButtonPress-1>", self.canvas_down)
+        canvas.bind("<Double-Button-1>", self.canvas_double)
+        canvas.bind("<B1-Motion>", self.drag_motion)
+        canvas.bind("<ButtonRelease-1>", self.canvas_up)
+        canvas.bind("<MouseWheel>", lambda e, c=canvas: c.yview_scroll(-int(e.delta/120), "units"))
+        canvas.bind("<Button-4>", lambda _e, c=canvas: c.yview_scroll(-1, "units"))
+        canvas.bind("<Button-5>", lambda _e, c=canvas: c.yview_scroll(1, "units"))
+        canvas.bind("<ButtonPress-2>", lambda e, c=canvas: c.scan_mark(e.x, e.y))
+        canvas.bind("<B2-Motion>", lambda e, c=canvas: c.scan_dragto(e.x, e.y, gain=1))
+        self.workspace_pages[name] = page
+        self.workspace_canvases[name] = canvas
+
+    def on_workspace_tab_changed(self, _event=None):
+        selected = self.workspace_tabs.select()
+        if not selected:
+            return
+        page = self.workspace_tabs.nametowidget(selected)
+        name = next((name for name, candidate in self.workspace_pages.items() if candidate is page), None)
+        if name is None or name == self.active_workspace:
+            return
+        self.activate_workspace(name)
+
+    def activate_workspace(self, name):
+        self.active_workspace = name
+        self.nodes = self.workspaces[name]["blocks"]
+        self.canvas = self.workspace_canvases[name]
+        self.selected = None
+        self.refresh()
+
+    def rebuild_workspace_tabs(self):
+        for page in self.workspace_tabs.tabs():
+            widget = self.workspace_tabs.nametowidget(page)
+            self.workspace_tabs.forget(widget)
+            widget.destroy()
+        self.workspace_pages.clear()
+        self.workspace_canvases.clear()
+        for name in self.workspaces:
+            self.add_workspace_page(name)
+        self.workspace_tabs.select(self.workspace_pages[self.active_workspace])
+        self.canvas = self.workspace_canvases[self.active_workspace]
+
+    def add_workspace(self):
+        name = simpledialog.askstring("New workspace", "Filename (.cpp, .hpp, or .h)",
+                                      initialvalue="include/new_type.hpp", parent=self)
+        if not name:
+            return
+        try:
+            workspace_name(name)
+            if any(existing.lower() == name.lower() for existing in self.workspaces) \
+                    or any(existing.lower() == name.lower() for existing in self.files):
+                raise ValueError("A project file already uses that path.")
+        except ValueError as error:
+            messagebox.showerror("Invalid workspace", str(error), parent=self)
+            return
+        self.workspaces[name] = {"type": workspace_type(name), "blocks": [], "dependencies": []}
+        self.add_workspace_page(name)
+        self.workspace_tabs.select(self.workspace_pages[name])
+        self.activate_workspace(name)
+        self.dirty = True
+        self.refresh()
+
+    def rename_workspace(self):
+        old = self.active_workspace
+        if old == "main.cpp":
+            messagebox.showinfo("Rename workspace", "main.cpp is required and cannot be renamed.", parent=self)
+            return
+        name = simpledialog.askstring("Rename workspace", "New filename", initialvalue=old, parent=self)
+        if not name or name == old:
+            return
+        try:
+            workspace_name(name)
+            if any(existing.lower() == name.lower() for existing in self.workspaces if existing != old) \
+                    or any(existing.lower() == name.lower() for existing in self.files):
+                raise ValueError("A project file already uses that path.")
+        except ValueError as error:
+            messagebox.showerror("Invalid workspace", str(error), parent=self)
+            return
+        self.workspaces = {name if key == old else key: value
+                           for key, value in self.workspaces.items()}
+        page = self.workspace_pages.pop(old)
+        canvas = self.workspace_canvases.pop(old)
+        self.workspace_pages[name] = page
+        self.workspace_canvases[name] = canvas
+        self.workspace_tabs.tab(page, text=self.workspace_tab_label(name))
+        self.activate_workspace(name)
+        self.dirty = True
+        self.refresh()
+
+    def delete_workspace(self):
+        name = self.active_workspace
+        if name == "main.cpp":
+            messagebox.showinfo("Delete workspace", "main.cpp is required and cannot be deleted.", parent=self)
+            return
+        dependencies = workspace_dependencies(self.workspaces)
+        dependents = [source for source, includes in dependencies.items() if name in includes]
+        message = "Delete " + name + "?"
+        if dependents:
+            message += "\n\nThese workspaces depend on it:\n" + "\n".join(dependents)
+        if not messagebox.askyesno("Delete workspace", message, parent=self):
+            return
+        page = self.workspace_pages.pop(name)
+        self.workspace_canvases.pop(name)
+        self.workspace_tabs.forget(page)
+        page.destroy()
+        self.workspaces.pop(name)
+        self.activate_workspace("main.cpp")
+        self.workspace_tabs.select(self.workspace_pages["main.cpp"])
+        self.dirty = True
+        self.refresh()
+
     def flatten(self, nodes=None, depth=0, parent=None, key=""):
         if nodes is None: nodes = self.nodes
         result = []
@@ -564,10 +896,43 @@ class Editor(VisualWorkspace, tk.Tk):
         self.title("CScratch" + (" — " + os.path.basename(self.path) if self.path else "") + (" *" if self.dirty else ""))
         self.source.configure(state="normal")
         self.source.delete("1.0", "end")
-        self.source.insert("1.0", generate(self.nodes, self.main_signature))
+        self.source.insert("1.0", self.current_workspace_source())
         self.source.configure(state="disabled")
         self.draw(animate=changed)
         self.inspect()
+
+    def current_workspace_source(self):
+        dependencies = workspace_dependencies(self.workspaces)
+        for name, items in dependencies.items():
+            self.workspaces[name]["dependencies"] = items
+        blocks = self.workspaces[self.active_workspace]["blocks"]
+        if self.active_workspace == "main.cpp":
+            return append_project_includes(generate(blocks, self.main_signature),
+                                           dependencies[self.active_workspace], blocks)
+        if workspace_type(self.active_workspace) == "header":
+            return generate_header(blocks, dependencies[self.active_workspace])
+        return generate_translation_unit(blocks, None, dependencies[self.active_workspace])
+
+    def generated_project_sources(self):
+        return generate_workspaces(self.workspaces, self.main_signature)
+
+    def project_files_with_generated(self, generated):
+        files = dict(self.files)
+        used = {name.lower() for name in files}
+        for name, source in generated.items():
+            if name.lower() in used:
+                raise ValueError("A visual workspace conflicts with project file " + name)
+            files[name] = source
+            used.add(name.lower())
+        return files
+
+    def project_uses(self, predicate):
+        return any(predicate(workspace["blocks"]) for workspace in self.workspaces.values())
+
+    @staticmethod
+    def format_cycles(cycles):
+        return "\n".join("Circular header dependency: " + " -> ".join(cycle)
+                         for cycle in cycles)
 
     def inspect(self):
         for w in self.inspector.winfo_children(): w.destroy()
@@ -607,7 +972,7 @@ class Editor(VisualWorkspace, tk.Tk):
                 self.title("CScratch" + (" — " + os.path.basename(self.path) if self.path else "") + " *")
                 self.source.configure(state="normal")
                 self.source.delete("1.0", "end")
-                self.source.insert("1.0", generate(self.nodes, self.main_signature))
+                self.source.insert("1.0", self.current_workspace_source())
                 self.source.configure(state="disabled")
                 self.draw()
             var.trace_add("write", update)
@@ -693,6 +1058,9 @@ class Editor(VisualWorkspace, tk.Tk):
     def load_template(self, nodes, vulkan=False):
         if not self.discard_ok(): return
         self.nodes = nodes
+        self.active_workspace = "main.cpp"
+        self.workspaces = {"main.cpp": {"type": "main", "blocks": self.nodes, "dependencies": []}}
+        self.rebuild_workspace_tabs()
         self.files, self.vulkan, self.cmake_extra = {}, vulkan, ""
         self.assets = {}
         self.main_signature = "int main()"
@@ -820,6 +1188,9 @@ class Editor(VisualWorkspace, tk.Tk):
             if any(n.lower() == name.lower() for n in self.files):
                 messagebox.showerror("File exists", name, parent=win)
                 return
+            if any(n.lower() == name.lower() for n in self.workspaces):
+                messagebox.showerror("File exists", name, parent=win)
+                return
             flush()
             self.files[name] = ""
             self.dirty = True
@@ -853,14 +1224,21 @@ class Editor(VisualWorkspace, tk.Tk):
             if any(Path(folder).iterdir()):
                 messagebox.showerror("Export project", "Choose an empty folder to avoid overwriting files.")
                 return
-            write_project(folder, generate(self.nodes, self.main_signature), self.files, self.vulkan, self.cmake_extra,
-                          uses_raylib(self.nodes), uses_events(self.nodes), self.assets)
+            main_source, generated, cycles = self.generated_project_sources()
+            files = self.project_files_with_generated(generated)
+            write_project(folder, main_source, files, self.vulkan, self.cmake_extra,
+                          self.project_uses(uses_raylib), self.project_uses(uses_events), self.assets)
+            if cycles:
+                messagebox.showwarning("Circular header dependencies", self.format_cycles(cycles), parent=self)
             self.status.configure(text="Project exported to " + folder)
         except (OSError, ValueError) as e: messagebox.showerror("Export failed", str(e))
 
     def new(self):
         if self.discard_ok():
             self.nodes, self.selected, self.path, self.dirty = [], None, None, False
+            self.active_workspace = "main.cpp"
+            self.workspaces = {"main.cpp": {"type": "main", "blocks": self.nodes, "dependencies": []}}
+            self.rebuild_workspace_tabs()
             self.files, self.vulkan = {}, False
             self.assets = {}
             self.cmake_extra = ""
@@ -870,8 +1248,14 @@ class Editor(VisualWorkspace, tk.Tk):
         path = self.path or filedialog.asksaveasfilename(defaultextension=".bcp.json", filetypes=[("BlockCpp project", "*.bcp.json"), ("JSON", "*.json")])
         if not path: return False
         try:
+            main_source, generated, _ = self.generated_project_sources()
+            workspace_data = {name: {"type": workspace_type(name), "blocks": entry["blocks"],
+                                     "dependencies": entry.get("dependencies", [])}
+                              for name, entry in self.workspaces.items()}
             with open(path, "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "blocks": self.nodes, "files": self.files, "vulkan": self.vulkan,
+                json.dump({"version": 3, "blocks": self.workspaces["main.cpp"]["blocks"],
+                           "workspaces": workspace_data, "active_workspace": self.active_workspace,
+                           "files": self.files, "vulkan": self.vulkan,
                            "cmake_extra": self.cmake_extra, "main_signature": self.main_signature,
                            "assets": self.assets}, f, indent=2)
             self.path, self.dirty = path, False
@@ -886,7 +1270,6 @@ class Editor(VisualWorkspace, tk.Tk):
         if not path: return
         try:
             with open(path, encoding="utf-8-sig") as f: project = json.load(f)
-            nodes = project["blocks"]
             files = project.get("files", {})
             if not isinstance(files, dict) or not all(isinstance(v, str) and project_name(k) for k, v in files.items()):
                 raise ValueError("Invalid project files")
@@ -906,19 +1289,56 @@ class Editor(VisualWorkspace, tk.Tk):
                         if key in b: validate(b[key], depth+1)
                     if SPECS[k][3] and "body" not in b: raise ValueError("Missing block body")
                     if k == "else" and "otherwise" not in b: raise ValueError("Missing else body")
-            validate(nodes)
-            self.nodes, self.path, self.selected, self.dirty = nodes, path, None, False
+            if "workspaces" in project:
+                raw_workspaces = project["workspaces"]
+                if not isinstance(raw_workspaces, dict):
+                    raise ValueError("Invalid workspaces")
+                workspaces = {}
+                for name, entry in raw_workspaces.items():
+                    workspace_name(name)
+                    if any(existing.lower() == name.lower() for existing in workspaces):
+                        raise ValueError("Duplicate workspace filename: " + name)
+                    if not isinstance(entry, dict) or not isinstance(entry.get("blocks"), list):
+                        raise ValueError("Invalid workspace " + name)
+                    kind = workspace_type(name)
+                    if entry.get("type", kind) != kind:
+                        raise ValueError("Workspace type does not match its filename: " + name)
+                    dependencies = entry.get("dependencies", [])
+                    if not isinstance(dependencies, list) or not all(isinstance(dep, str) for dep in dependencies):
+                        raise ValueError("Invalid workspace dependencies: " + name)
+                    for dependency in dependencies:
+                        workspace_name(dependency)
+                    validate(entry["blocks"])
+                    workspaces[name] = {"type": kind, "blocks": entry["blocks"],
+                                        "dependencies": dependencies}
+                if "main.cpp" not in workspaces:
+                    raise ValueError("Project is missing the required main.cpp workspace.")
+            else:
+                nodes = project["blocks"]
+                validate(nodes)
+                workspaces = {"main.cpp": {"type": "main", "blocks": nodes, "dependencies": []}}
+            if any(name.lower() in {file.lower() for file in files} for name in workspaces):
+                raise ValueError("A visual workspace conflicts with a project source file.")
+            active = "main.cpp"
+            self.workspaces, self.active_workspace = workspaces, active
+            self.nodes = workspaces[active]["blocks"]
+            self.path, self.selected, self.dirty = path, None, False
             self.files, self.vulkan = files, bool(project.get("vulkan", False))
             self.assets = assets
             self.cmake_extra = str(project.get("cmake_extra", ""))
             self.main_signature = str(project.get("main_signature", "int main()"))
+            self.rebuild_workspace_tabs()
             self.refresh()
         except (OSError, ValueError, KeyError, TypeError) as e: messagebox.showerror("Open failed", str(e))
     def export(self):
-        path = filedialog.asksaveasfilename(defaultextension=".cpp", filetypes=[("C++ source", "*.cpp")])
+        extension = Path(self.active_workspace).suffix
+        path = filedialog.asksaveasfilename(
+            defaultextension=extension,
+            initialfile=Path(self.active_workspace).name,
+            filetypes=[("C++ source and headers", "*.cpp *.h *.hpp")])
         if path:
             try:
-                with open(path, "w", encoding="utf-8") as f: f.write(generate(self.nodes, self.main_signature))
+                with open(path, "w", encoding="utf-8") as f: f.write(self.current_workspace_source())
             except OSError as e: messagebox.showerror("Export failed", str(e))
     def settings(self):
         win = tk.Toplevel(self)
@@ -941,7 +1361,8 @@ class Editor(VisualWorkspace, tk.Tk):
         if self.busy: return
         self.show_output.set(True)
         self.toggle_output()
-        if self.vulkan or self.files or self.assets or self.cmake_extra.strip() or uses_raylib(self.nodes):
+        if (len(self.workspaces) > 1 or self.vulkan or self.files or self.assets
+                or self.cmake_extra.strip() or self.project_uses(uses_raylib)):
             return self.run_project()
         compiler = self.detect()
         self.output.delete("1.0", "end")
@@ -951,7 +1372,8 @@ class Editor(VisualWorkspace, tk.Tk):
         src = os.path.join(self.temp.name, "main.cpp")
         exe = os.path.join(self.temp.name, "program.exe" if os.name == "nt" else "program")
         try:
-            with open(src, "w", encoding="utf-8") as f: f.write(generate(self.nodes, self.main_signature))
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(self.current_workspace_source())
         except OSError as e:
             self.log(str(e))
             return
@@ -959,7 +1381,7 @@ class Editor(VisualWorkspace, tk.Tk):
             cmd = [compiler, "/nologo", "/EHsc", "/std:c++17", src, "/Fe:" + exe]
         else:
             cmd = [compiler, "-std=c++17", "-Wall", "-Wextra", src, "-o", exe]
-            if uses_events(self.nodes) and os.name != "nt": cmd.append("-pthread")
+            if self.project_uses(uses_events) and os.name != "nt": cmd.append("-pthread")
         data = self.stdin.get("1.0", "end-1c")
         workdir = str(Path(self.path).resolve().parent) if self.path else os.getcwd()
         self.busy = True
@@ -1005,8 +1427,12 @@ class Editor(VisualWorkspace, tk.Tk):
         try:
             root = Path(tempfile.mkdtemp(prefix="project-", dir=self.temp.name))
             src, build = root / "src", root / "build"
-            write_project(src, generate(self.nodes, self.main_signature), self.files, self.vulkan, self.cmake_extra,
-                          uses_raylib(self.nodes), uses_events(self.nodes), self.assets)
+            main_source, generated, cycles = self.generated_project_sources()
+            files = self.project_files_with_generated(generated)
+            if cycles:
+                self.log(self.format_cycles(cycles) + "\n")
+            write_project(src, main_source, files, self.vulkan, self.cmake_extra,
+                          self.project_uses(uses_raylib), self.project_uses(uses_events), self.assets)
         except (OSError, ValueError) as e:
             self.log(str(e) + "\n")
             return

@@ -40,6 +40,11 @@ class VisualWorkspace:
         self.palette_hint = tk.Label(palette, text="Blocks", bg="#f4f5f8", fg="#555866",
                                      font=("TkDefaultFont", 10, "bold"), pady=5)
         self.palette_hint.pack(fill="x")
+        context_values = getattr(self, "object_context_values", ())
+        if context_values:
+            self.object_context_var = tk.StringVar(value=context_values[0])
+            ttk.Combobox(palette, textvariable=self.object_context_var, values=context_values,
+                         state="readonly").pack(fill="x", pady=(0, 4))
         rail_frame = ttk.Frame(palette)
         rail_frame.pack(side="left", fill="y")
         rail_canvas = tk.Canvas(rail_frame, width=73, highlightthickness=0, bg="#f4f5f8")
@@ -65,10 +70,12 @@ class VisualWorkspace:
             pc.delete("all")
             query = self.palette_query.get().strip().lower()
             cat = self.palette_category.get()
+            available = getattr(self, "palette_kind_available", lambda _kind: True)
             y = 20
             for category, color in self.block_colors.items():
                 kinds = [(k, spec) for k, spec in self.block_specs.items()
                          if spec[1] == category and
+                         available(k) and
                          ((query in spec[0].lower() or query in category.lower()) if query else category == cat)]
                 if not kinds: continue
                 pc.create_text(5, y-7, anchor="w", text=category, fill="#555866", font=("TkDefaultFont", 9, "bold"))
@@ -114,11 +121,13 @@ class VisualWorkspace:
         def hits():
             query = self.palette_query.get().strip().lower()
             cat = self.palette_category.get()
+            available = getattr(self, "palette_kind_available", lambda _kind: True)
             y = 20
             regions = []
             for category in self.block_colors:
                 kinds = [(k, spec) for k, spec in self.block_specs.items()
                          if spec[1] == category and
+                         available(k) and
                          ((query in spec[0].lower() or query in category.lower()) if query else category == cat)]
                 if not kinds: continue
                 y += 10
@@ -132,6 +141,8 @@ class VisualWorkspace:
             hits()
         # Search updates both drawing and hit testing.
         self.palette_query.trace_add("write", redraw)
+        if context_values:
+            self.object_context_var.trace_add("write", redraw)
         pc.bind("<ButtonPress-1>", down)
         pc.bind("<B1-Motion>", self.drag_motion)
         pc.bind("<ButtonRelease-1>", self.palette_up)

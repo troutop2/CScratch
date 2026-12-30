@@ -260,7 +260,8 @@ def install(app):
     for kind, (title, fields, _) in LOOPS.items():
         app.SPECS[kind] = (title, "Control", fields, True)
 
-    old_emit, old_ray, old_generate, old_label = app.emit, app.uses_raylib, app.generate, app.label
+    old_emit, old_ray, old_generate = app.emit, app.uses_raylib, app.generate
+    old_translation_unit, old_label = app.generate_translation_unit, app.label
 
     def emit(nodes, depth=1):
         lines, pad = [], "    " * depth
@@ -291,13 +292,25 @@ def install(app):
         head, mark, tail = code.rpartition("    return 0;")
         return head + "    sc::finish();\n" + mark + tail
 
+    def generate_translation_unit(nodes, main_signature="int main()", extra_includes=()):
+        code = old_translation_unit(nodes, main_signature, extra_includes)
+        if main_signature is not None or not is_scratch(nodes):
+            return code
+        lines = code.splitlines()
+        index = 0
+        while index < len(lines) and lines[index].startswith("#include "):
+            index += 1
+        lines[index:index] = [RUNTIME, ""]
+        return "\n".join(lines)
+
     def label(b):
         if b["kind"] not in BLOCKS and b["kind"] not in LOOPS:
             return old_label(b)
         values = ", ".join(b["fields"].values())
         return app.SPECS[b["kind"]][0] + ("  " + values if values else "")
 
-    app.emit, app.generate, app.label = emit, generate, label
+    app.emit, app.generate, app.generate_translation_unit, app.label = (
+        emit, generate, generate_translation_unit, label)
     app.uses_raylib = lambda nodes: old_ray(nodes) or is_scratch(nodes)
     app.Editor.block_label = staticmethod(label)
     style_editor(app)

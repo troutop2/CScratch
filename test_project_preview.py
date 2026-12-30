@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from blockcpp import configured, generate_workspaces
+from blockcpp import configured, generate_workspaces, scene_sample, uses_raylib
 from desktop_designer import qt_ui
 from preview_scene import frame_objects, make_entity, scene_2d_triangles, scene_triangles
 from project_hub import new_document
@@ -17,6 +17,37 @@ from editor_choices import variables_at, field_choices
 
 
 class ProjectPreviewTests(unittest.TestCase):
+    def test_3d_template_uses_builtin_preview(self):
+        blocks = scene_sample()
+        self.assertFalse(uses_raylib(blocks))
+        main, _, _ = generate_workspaces({"main.cpp": {"blocks": blocks}}, scene_objects=[])
+        self.assertNotIn("raylib", main)
+        self.assertIn("csframe::cube(", main)
+        self.assertIn("csframe::present();", main)
+        compiler = shutil.which("g++") or shutil.which("clang++")
+        if not compiler: return
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "main.cpp").write_text(main, encoding="utf-8")
+            exe = root / ("app.exe" if os.name == "nt" else "app")
+            subprocess.run([compiler, "-std=c++17", str(root / "main.cpp"), "-o", str(exe)],
+                           check=True, capture_output=True)
+            frame = root / "frame.json"
+            proc = subprocess.Popen([str(exe)], env={**os.environ, "CSCRATCH_FRAME_PATH": str(frame)})
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        doc = json.loads(frame.read_text())
+                        if doc["objects"][0]["kind"] == "cube": break
+                    except (OSError, ValueError, KeyError, IndexError): pass
+                    time.sleep(.03)
+                else: self.fail("3D template did not publish a cube")
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+
     def test_scratch_motion_in_vulkan_object(self):
         start = configured("started")
         loop = {"kind":"sc_forever", "fields":{}, "body":[

@@ -194,22 +194,12 @@ def text_editor_sample():
     return [window, state, tick, end]
 
 def scene_sample():
-    camera = configured("raw", code="""Camera3D camera{};
-camera.position = Vector3{4, 3, 4};
-camera.target = Vector3{0, 0, 0};
-camera.up = Vector3{0, 1, 0};
-camera.fovy = 45;
-camera.projection = CAMERA_PERSPECTIVE;""")
+    """A self-contained scene for the built-in Vulkan preview."""
     tick = make_block("tick")
-    close = configured("else", condition="WindowShouldClose()")
-    close["body"] = [make_block("stop_events")]
-    close["otherwise"] = [make_block("camera_update"), make_block("begin_frame"), make_block("clear"),
-                          make_block("camera"), make_block("cube"), configured("raw", code="DrawGrid(10, 1.0f);"),
-                          make_block("camera_end"), make_block("end_frame")]
-    tick["body"] = [close]
-    end = make_block("ended")
-    end["body"] = [make_block("window_close")]
-    return [configured("window_open", title='"BlockCpp 3D"'), camera, tick, end]
+    tick["body"] = [configured("scene_clear", color='"#202b40"'),
+                    configured("scene_cube", rotation="25"),
+                    configured("scene_present")]
+    return [tick]
 
 def audio_sample():
     notes = [("C", "261.63f"), ("D", "293.66f"), ("E", "329.63f"), ("F", "349.23f")]
@@ -816,7 +806,8 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         menu.add_command(label="Task scheduler simulation", command=lambda: self.load_template(scheduler_sample()))
         menu.add_command(label="Graphics and UI (raylib)", command=lambda: self.load_template(graphics_sample()))
         menu.add_command(label="Text editor (raylib)", command=lambda: self.load_template(text_editor_sample()))
-        menu.add_command(label="3D scene (raylib)", command=lambda: self.load_template(scene_sample()))
+        menu.add_command(label="3D scene (Vulkan preview)",
+                         command=lambda: self.load_template(scene_sample(), project_type="3d"))
         menu.add_command(label="Tone keyboard (raylib)", command=lambda: self.load_template(audio_sample()))
         tk.Button(bar, text="Settings", command=self.settings, bg="#147bc1", fg="white",
                   activebackground="#1067a5", activeforeground="white", relief="flat",
@@ -1295,7 +1286,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
             nodes = [header, vector, probe]
         self.load_template(nodes, vulkan)
 
-    def load_template(self, nodes, vulkan=False):
+    def load_template(self, nodes, vulkan=False, project_type=None):
         if not self.discard_ok(): return
         self.nodes = nodes
         self.active_workspace = "main.cpp"
@@ -1303,6 +1294,10 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         self.rebuild_workspace_tabs()
         self.files, self.vulkan, self.cmake_extra = {}, vulkan, ""
         self.assets = {}
+        if project_type is not None:
+            self.project_type = project_type
+            self.scene_objects, self.desktop_ui = [], []
+            self.configure_project_panels()
         self.main_signature = "int main()"
         self.path, self.selected, self.dirty = None, None, True
         self.refresh()

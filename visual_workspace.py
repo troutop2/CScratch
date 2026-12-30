@@ -1,4 +1,5 @@
 """Scratch-style canvas, palette and snapping interactions."""
+from copy import deepcopy
 import math
 import tkinter as tk
 from tkinter import ttk, font, simpledialog
@@ -6,7 +7,8 @@ from sensing_blocks import REPORTERS, decode, encode, reporter, describe
 from ui_theme import BLUE, NAVY, SURFACE, MUTED, CANVAS
 
 
-CAP_BLOCKS = {"stop_events", "return", "break", "continue"}
+CAP_BLOCKS = {"stop_events", "return", "break", "continue", "forever", "sc_forever"}
+ALT_MASK = 0x0008
 
 
 def segments(nodes):
@@ -97,7 +99,8 @@ class VisualWorkspace:
                     else:
                         points = outline(4, y+10 if hat else y, w, h, hat,
                                          kind not in CAP_BLOCKS)
-                        pc.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
+                        pc.create_polygon(*[v for p in points for v in p], fill=color,
+                                           outline=self.shade(color), smooth=True, splinesteps=8)
                     pc.create_text(11, y+(10 if hat else 0)+h/2, anchor="w", text=spec[0],
                                    width=w-14, fill="#ffffff", font=palette_font)
                     y += step
@@ -306,7 +309,8 @@ class VisualWorkspace:
                           fill=MUTED, font=("Segoe UI", 10))
         def poly(points, color, tag):
             return c.create_polygon(*[v*z for point in points for v in point], fill=color,
-                                    outline=self.shade(color), width=max(1, z), tags=(tag,))
+                                    outline=self.shade(color), width=max(1, z),
+                                    smooth=True, splinesteps=8, tags=(tag,))
         def render_list(items, x, y, parent=None, key=""):
             start = y
             for i, b in enumerate(items):
@@ -328,8 +332,11 @@ class VisualWorkspace:
                     if "otherwise" in b:
                         pts += [(x+w, y+head+body_h), (x+w, y+head+body_h+25),
                                 (x+18, y+head+body_h+25), (x+18, y+head+body_h+25+other_h)]
-                    pts += [(x+w, y+h-15), (x+w, y+h), (x+35, y+h),
-                            (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h), (x, y+h)]
+                    if kind in CAP_BLOCKS:
+                        pts += [(x+w, y+h-15), (x+w, y+h), (x, y+h)]
+                    else:
+                        pts += [(x+w, y+h-15), (x+w, y+h), (x+35, y+h),
+                                (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h), (x, y+h)]
                 else:
                     pts = outline(x, y, drawn_width,
                                   head if kind in self.hat_kinds else h,
@@ -463,7 +470,8 @@ class VisualWorkspace:
                   if l <= x <= r and t <= y <= bot), None)
         if b:
             self.selected = b
-            self.drag = ("block", b, e.x_root, e.y_root)
+            kind = "duplicate" if e.state & ALT_MASK else "block"
+            self.drag = (kind, b, e.x_root, e.y_root)
             self.drag_offset = next(((x-l, y-t) for v, l, t, r, bot in reversed(self.block_boxes) if v is b), (0, 0))
         else:
             self.selected = None
@@ -553,7 +561,9 @@ class VisualWorkspace:
             coords = [v - (left-2 if i % 2 == 0 else top-2) for i, v in enumerate(coords)]
             options = {}
             keys = (("text", "fill", "font", "anchor", "justify", "width") if kind == "text"
-                    else ("fill", "outline", "width") if kind != "line" else ("fill", "width"))
+                    else ("fill", "outline", "width", "smooth", "splinesteps")
+                    if kind == "polygon" else ("fill", "outline", "width")
+                    if kind != "line" else ("fill", "width"))
             for key in keys:
                 value = self.canvas.itemcget(ident, key)
                 if value: options[key] = value
@@ -572,7 +582,7 @@ class VisualWorkspace:
             self.ghost.attributes("-topmost", True)
             try: self.ghost.attributes("-alpha", .9)
             except tk.TclError: pass
-            bounds = self.stack_preview(b) if kind == "block" else None
+            bounds = self.stack_preview(b) if kind in ("block", "duplicate") else None
             if bounds:
                 left, top = bounds
                 self.ghost_offset = (self.canvas.canvasx(sx-self.canvas.winfo_rootx())-left+2,
@@ -585,7 +595,8 @@ class VisualWorkspace:
                                     bg="#f5f6f8", highlightthickness=0)
                 points = outline(2, 12 if hat else 2, width, 34, hat,
                                  b["kind"] not in CAP_BLOCKS)
-                preview.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
+                preview.create_polygon(*[v for p in points for v in p], fill=color,
+                                        outline=self.shade(color), smooth=True, splinesteps=8)
                 preview.create_text(11, 29 if hat else 19, anchor="w", text=self.block_text(b)[:48],
                                     fill="white", font=("Arial", 10, "bold"))
                 preview.pack()
@@ -652,7 +663,7 @@ class VisualWorkspace:
                     return
             self.status.configure(text="Drop a reporter into a block input.")
             return
-        if kind == "block" and not moved: return
+        if kind in ("block", "duplicate") and not moved: return
         if kind == "block" and self.over_palette(e.x_root, e.y_root):
             span = self.moving_range(obj)
             if span:
@@ -663,6 +674,12 @@ class VisualWorkspace:
                 self.status.configure(text="Stack deleted")
             return
         b = self.new_block(obj) if kind == "palette" else obj
+        if kind == "duplicate":
+            span = self.moving_range(obj)
+            if not span: return
+            source, start, end = span
+            moving = deepcopy(source[start:end])
+            b = moving[0]
         c = self.canvas
         if kind == "palette" and not moved:
             # Clicking a palette block creates an independent script in view.
@@ -673,9 +690,9 @@ class VisualWorkspace:
             if not (0 <= x0 < c.winfo_width() and 0 <= y0 < c.winfo_height()): return
             x, y = c.canvasx(x0)/self.zoom, c.canvasy(y0)/self.zoom
             target = self.snap_target(x, y, b)
-        old = self.locate(b)
+        old = self.locate(b) if kind != "duplicate" else None
         old_root_index = old[2] if old and old[1] is self.nodes else None
-        moving = [b]
+        moving = moving if kind == "duplicate" else [b]
         if old:
             items, index = old[1], old[2]
             end = self.stack_end(items, index)
@@ -699,7 +716,7 @@ class VisualWorkspace:
                     moving[0]["pos"] = [max(15,x), max(25,y)]
             items[index:index] = moving
         else:
-            dx, dy = self.drag_offset if kind == "block" else (12, 12)
+            dx, dy = self.drag_offset if kind in ("block", "duplicate") else (12, 12)
             moving[0]["pos"] = [max(15, x-dx), max(25, y-dy)]
             for v in moving[1:]: v["linked"] = True
             if old_root_index is not None:

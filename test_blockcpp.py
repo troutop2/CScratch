@@ -130,14 +130,17 @@ class GeneratorTests(unittest.TestCase):
         self.assertTrue(any(y > 34 for _, y in hat))
         self.assertTrue(any(y > 34 for _, y in regular))
         self.assertFalse(any(y > 34 for _, y in cap))
-        self.assertTrue({"stop_events", "return", "break", "continue"} <= CAP_BLOCKS)
+        self.assertTrue({"stop_events", "return", "break", "continue",
+                         "forever", "sc_forever"} <= CAP_BLOCKS)
         stacks = segments([
             {"kind": "print"},
             {"kind": "return", "linked": True},
             {"kind": "print", "linked": True},
+            {"kind": "sc_forever", "linked": True},
+            {"kind": "print", "linked": True},
         ])
         self.assertEqual([[block["kind"] for block in stack] for _, stack in stacks],
-                         [["print", "return"], ["print"]])
+                         [["print", "return"], ["print", "sc_forever"], ["print"]])
 
     def test_multi_file_workspaces(self):
         player = configured("class_def", name="Player")

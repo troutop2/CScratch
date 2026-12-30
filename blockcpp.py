@@ -14,6 +14,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from project_support import project_name, asset_name, write_project, VULKAN_PROBE
 from project_support import workspace_name, workspace_type, workspace_dependencies, workspace_cycles
+from build_diagnostics import explain_build_failure
+from scratch_export import ScratchExportError, write_sb3
 from event_runtime import RUNTIME
 from visual_workspace import VisualWorkspace
 from ray_blocks import RAY_BLOCKS, BUTTON_FIELDS, BUTTON_HELPER, TEXT_HELPER, ASSET_HELPER, TONE_HELPER
@@ -744,6 +746,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         self.selected = None
         self.path = None
         self.compiler = "Auto"
+        self.wobbly_blocks = False
         self.files = {}
         self.assets = {}
         self.vulkan = False
@@ -791,7 +794,8 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         if self.on_home:
             file_menu.add_command(label="Project home", command=self.go_home)
         for title, action in [("New", self.new), ("Open", self.open), ("Save", self.save),
-                              ("Export C++", self.export), ("Export project", self.export_project)]:
+                              ("Export C++", self.export), ("Export project", self.export_project),
+                              ("Export Scratch 3 (.sb3)", self.export_scratch)]:
             file_menu.add_command(label=title, command=action)
         project_menu = header_menu("Project")
         project_menu.add_command(label="Project settings", command=self.project_settings)
@@ -1481,6 +1485,19 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
             self.status.configure(text="Project exported to " + folder)
         except (OSError, ValueError) as e: messagebox.showerror("Export failed", str(e))
 
+    def export_scratch(self):
+        path = filedialog.asksaveasfilename(
+            defaultextension=".sb3", filetypes=[("Scratch 3 project", "*.sb3")])
+        if not path:
+            return
+        workspaces = {name: entry["blocks"] for name, entry in self.workspaces.items()}
+        try:
+            write_sb3(path, workspaces, self.assets, self.scene_objects, self.project_type)
+        except (OSError, ScratchExportError) as exc:
+            messagebox.showerror("Scratch export failed", str(exc), parent=self)
+            return
+        self.status.configure(text="Scratch 3 project exported to " + path)
+
     def new(self):
         if self.on_home:
             return self.go_home()
@@ -1622,13 +1639,17 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
             except OSError as e: messagebox.showerror("Export failed", str(e))
     def settings(self):
         win = tk.Toplevel(self)
-        win.title("Compiler settings")
+        win.title("Settings")
         win.transient(self)
         ttk.Label(win, text="Compiler name or full path (Auto detects one)").pack(padx=16, pady=10)
         v = tk.StringVar(value=self.compiler)
         ttk.Entry(win, textvariable=v, width=52).pack(padx=16)
+        wobbly = tk.BooleanVar(value=self.wobbly_blocks)
+        ttk.Checkbutton(win, text="Wobbly blocks (springy motion while dragging)",
+                        variable=wobbly).pack(anchor="w", padx=16, pady=10)
         def accept():
             self.compiler = v.get().strip() or "Auto"
+            self.wobbly_blocks = wobbly.get()
             win.destroy()
         ttk.Button(win, text="Save", command=accept).pack(pady=12)
     def detect(self):
@@ -1652,7 +1673,8 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         compiler = self.detect()
         self.output.delete("1.0", "end")
         if not compiler:
-            self.log("No C++ compiler found. Install GCC or Clang, or select a compiler in Settings.\n")
+            self.log("No C++ compiler found.\nBuild failed helper:\n"
+                     "- Install GCC or Clang, or select an installed compiler in Settings.\n")
             return
         src = os.path.join(self.temp.name, "main.cpp")
         exe = os.path.join(self.temp.name, "program.exe" if os.name == "nt" else "program")
@@ -1680,7 +1702,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         run_env["CSCRATCH_INPUT_PATH"] = str(Path(self.temp.name)/"input.txt")
         def worker():
             try:
-                if not self.execute_command(cmd, self.temp.name, env=run_env): return
+                if not self.execute_command(cmd, self.temp.name, env=run_env, diagnose=True): return
                 self.events.put(("log", "Build succeeded." + (" Running…" if run_after else "") + "\n"))
                 if run_after and not self.cancel.is_set():
                     if self.execute_command([exe], workdir, data, run_env, interactive=True):
@@ -1694,7 +1716,8 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         cmake = shutil.which("cmake")
         if not cmake:
             self.output.delete("1.0", "end")
-            self.log("CMake is required for multi-file and Vulkan projects.\n")
+            self.log("CMake is required for multi-file and Vulkan projects.\n"
+                     "Build failed helper:\n- Install CMake and ensure it is available on PATH.\n")
             return
         self.output.delete("1.0", "end")
         try:
@@ -1729,7 +1752,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
                 for command in commands:
                     if self.cancel.is_set(): return
                     self.events.put(("log", " ".join(command) + "\n"))
-                    if not self.execute_command(command, root): return
+                    if not self.execute_command(command, root, diagnose=True): return
                 if not run_after:
                     self.events.put(("log", "Build succeeded.\n"))
                     return
@@ -1750,7 +1773,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
                 self.events.put(("done", ""))
         threading.Thread(target=worker, daemon=True).start()
 
-    def execute_command(self, command, cwd, data=None, env=None, interactive=False):
+    def execute_command(self, command, cwd, data=None, env=None, interactive=False, diagnose=False):
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, errors="replace", env=env)
@@ -1769,14 +1792,19 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
             except (BrokenPipeError, OSError, ValueError): pass
         # Read available output without waiting for a newline, so prompts appear immediately.
         decoder = codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors="replace")
+        captured = []
         try:
             while True:
                 chunk = proc.stdout.buffer.read1(4096)
                 if not chunk: break
                 text = decoder.decode(chunk)
-                if text: self.events.put(("log", text))
+                if text:
+                    captured.append(text)
+                    self.events.put(("log", text))
             tail = decoder.decode(b"", final=True)
-            if tail: self.events.put(("log", tail))
+            if tail:
+                captured.append(tail)
+                self.events.put(("log", tail))
         finally:
             proc.stdout.close()
             with self.input_lock:
@@ -1786,7 +1814,10 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
             if interactive: self.events.put(("input_closed", ""))
         code = proc.wait()
         self.proc = None
-        if code: self.events.put(("log", "\nExited with code " + str(code) + "\n"))
+        if code:
+            self.events.put(("log", "\nExited with code " + str(code) + "\n"))
+            if diagnose and not self.cancel.is_set():
+                self.events.put(("log", explain_build_failure("".join(captured)) + "\n"))
         return code == 0 and not self.cancel.is_set()
 
     def send_console_line(self):

@@ -1,4 +1,5 @@
 """Scratch-style stage, pen and blocks for CScratch. Call install(main_module)."""
+from sensing_blocks import decode
 
 RUNTIME = r'''
 #include <rlgl.h>
@@ -374,8 +375,14 @@ def install(app):
         return lines
 
     def is_scratch(nodes):
+        def needs_runtime(value):
+            node = decode(value)
+            if not node:
+                return False
+            return (node["kind"] in ("op_random", "op_join")
+                    or any(needs_runtime(value) for value in node["fields"].values()))
         return any(b["kind"] in BLOCKS or b["kind"] in LOOPS
-                   or any("sc::" in v for v in b["fields"].values())
+                   or any("sc::" in v or needs_runtime(v) for v in b["fields"].values())
                    or is_scratch(b.get("body", [])) or is_scratch(b.get("otherwise", []))
                    for b in nodes)
 

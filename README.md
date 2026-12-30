@@ -20,7 +20,10 @@ Install Python 3.10+ with Tkinter, then run `python cscratch.py` on Windows or `
 
 For automatic setup, use `CScratch.bat` on Windows or `launch.sh` on Linux. The launcher creates a project-local Python environment and installs Pillow when needed. Linux may also require the `python3-venv` package.
 
+CScratch bundles PixelPurl for block labels and registers it for the current process on Windows and Linux.
+
 Install GCC or Clang for simple programs. MSVC works from a Developer Command Prompt. Select a compiler in Settings if automatic detection fails. Multi-file and Vulkan projects require CMake and a configured C++ toolchain. CMake selects its toolchain from the environment.
+Vulkan projects also require the Vulkan SDK or system development files (on Debian/Ubuntu, `libvulkan-dev`). CMake checks for these before compiling; CScratch does not install system packages automatically. When a native build fails, the output panel adds a short helper for common syntax, include, linker, Vulkan, and raylib errors.
 
 The home page lists recently opened projects. Choose **New project** to create a Terminal app, 2D game, 3D game, or Desktop app. Projects are saved as `.bcp.json` files. Install the optional image dependency with `python -m pip install -r requirements.txt`.
 
@@ -48,6 +51,8 @@ Terminal projects use the console output panel and support C++ headers through p
 - Use Advanced blocks for global declarations, structs, and multiline C++. Function declarations allow functions to call each other.
 - Project opens a file editor for additional C++ sources, headers, and shader files. Add files using relative paths such as `src/app.cpp` and `app.hpp`. The project dialog also sets the main signature and accepts additional CMake commands.
 - Save as `.bcp.json`. Export C++ writes the generated main file. Export project writes all files and CMakeLists.txt into an empty folder.
+- Settings can enable **Wobbly blocks** for springy motion while dragging; it is off by default to keep the canvas light.
+- **Export Scratch 3 (.sb3)** writes a Scratch project archive for compatible 2D blocks and sprites. Unsupported C++-specific blocks and non-sprite objects are reported before export.
 - Build & Run opens the collapsible build output panel below. Enter standard input in the Input tab before running. Stop terminates the active process.
 
 ## Vulkan
@@ -75,6 +80,8 @@ The timer rate is an expression in Hz from 0.001 to 10000. Missed ticks are skip
 Send signal accepts a C++ expression, such as `42`, `std::string("hello")`, `std::vector<int>{1, 2}`, or a copyable struct. The receiver names its `std::any` payload. Read signal value performs an exact typed cast and throws on a mismatch. If payload has type safely checks the type and exposes a pointer in its body. String literals have pointer type, so use `std::string` for an owned string.
 
 Text & Data blocks cover line input, text append, list operations and file output. Control includes state switches and cases. Use structs, functions, globals, additional project files and CMake packages for larger applications. The raylib palettes provide window, button, keyboard text editing, 2D/3D drawing, camera and audio blocks. Audio blocks load, play, pause, resume, stop, and unload sounds or music; sound and music volume, pitch, and pan are adjustable, and music looping can be enabled or disabled. Install raylib with its CMake package available to build these projects. The graphics templates use raylib, while Vulkan remains available through the Vulkan blocks and SDK configuration.
+
+Scratch operator reporters include arithmetic, comparisons, boolean logic, random values, and text joining. Declarative JSON add-ons can contribute C++ blocks; see [`addons/README.md`](addons/README.md) for the manifest format. The graphics templates use raylib, while Vulkan remains available through the Vulkan blocks and SDK configuration.
 
 ## Templates and assets
 

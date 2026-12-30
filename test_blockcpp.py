@@ -1,8 +1,11 @@
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+import zipfile
 
 from blockcpp import (make_block, generate, generate_workspaces, sample, configured, event_sample,
                       graphics_sample, uses_raylib, scheduler_sample, audio_sample)
@@ -10,7 +13,14 @@ from project_support import (project_name, workspace_name, workspace_dependencie
                              asset_name, cmake_text, write_project, VULKAN_PROBE)
 from object_model import block_available
 from svg_support import parse_svg, svg_document
-from visual_workspace import CAP_BLOCKS, VisualWorkspace, outline, segments
+from visual_workspace import (CAP_BLOCKS, VisualWorkspace, outline, round_polygon,
+                              segments, wobble_coordinates)
+from build_diagnostics import explain_build_failure
+from sensing_blocks import cpp_expression, encode, reporter
+from font_support import FONT_FAMILY, FONT_PATH
+import scratch_features
+import addon_manager
+from scratch_export import ScratchExportError, write_sb3
 import base64
 
 
@@ -142,6 +152,14 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual([[block["kind"] for block in stack] for _, stack in stacks],
                          [["print", "return"], ["print", "sc_forever"], ["print"]])
 
+    def test_round_polygon_rounds_vertices_without_smoothing_edges(self):
+        rounded = round_polygon([(0, 0), (100, 0), (100, 40), (0, 40)])
+        self.assertEqual(len(rounded), 12)
+        self.assertAlmostEqual(min(x for x, _ in rounded), 0)
+        self.assertAlmostEqual(max(x for x, _ in rounded), 100)
+        self.assertTrue(any(0 < x < 100 and y == 0 for x, y in rounded))
+        self.assertEqual(round_polygon([(1, 2), (3, 4)]), [(1, 2), (3, 4)])
+
     def test_workspace_dots_are_limited_to_viewport(self):
         class Canvas:
             def __init__(self):
@@ -170,6 +188,108 @@ class GeneratorTests(unittest.TestCase):
         workspace.canvas.offset = (24000, 12000)
         workspace.draw_dots()
         self.assertLessEqual(len(workspace.canvas.dots), 2500)
+
+    def test_wobbly_block_coordinates(self):
+        coords = [10, 10, 30, 30]
+        self.assertEqual(wobble_coordinates(coords, 0, 1.2), coords)
+        self.assertNotEqual(wobble_coordinates(coords, 2, 1.2), coords)
+
+    def test_build_failure_helper(self):
+        vulkan = explain_build_failure(
+            "-- Check for working CXX compiler: /usr/bin/c++ - skipped\n"
+            "CMake Error at /usr/share/cmake/Modules/FindPackageHandleStandardArgs.cmake:233 (message):\n"
+            "  Could NOT find Vulkan (missing: Vulkan_LIBRARY Vulkan_INCLUDE_DIR)\n")
+        self.assertIn("Vulkan development files are missing", vulkan)
+        self.assertIn("libvulkan-dev", vulkan)
+        syntax = explain_build_failure("main.cpp:12:8: error: expected ';' before '}' token")
+        self.assertIn("main.cpp:12", syntax)
+        self.assertIn("invalid C++ syntax", syntax)
+
+    def test_scratch_reporter_runtime_detection(self):
+        class DummyEditor:
+            def build_ui(self): pass
+            def block_parts(self, block): return []
+
+        app = SimpleNamespace(
+            COLORS={}, RAY_BLOCKS={}, SPECS={}, Editor=DummyEditor,
+            emit=lambda nodes, depth=1: [],
+            generate=lambda nodes, main_signature="int main()":
+                '#include <iostream>\n\nint main() {\n    blockcpp::run();\n    return 0;\n}',
+            generate_translation_unit=lambda nodes, main_signature="int main()", extra_includes=():
+                "#include <iostream>\n",
+            label=lambda block: block["kind"],
+            uses_raylib=lambda nodes: False,
+        )
+        scratch_features.install(app)
+        node = {"kind": "print", "fields": {"value": encode(reporter("op_random"))}}
+        self.assertIn("namespace sc", app.generate([node]))
+
+    def test_bundled_pixel_purl_font(self):
+        self.assertEqual(FONT_FAMILY, "PixelPurl")
+        self.assertTrue(FONT_PATH.is_file())
+
+    def test_scratch_random_and_join_reporters(self):
+        self.assertEqual(cpp_expression(reporter("op_random")), "sc::random(1, 10)")
+        self.assertEqual(cpp_expression(reporter("op_join")), 'sc::join("hello ", "world")')
+
+    def test_json_addon_registration(self):
+        manifest = {
+            "id": "helpers",
+            "colors": {"Helpers": "#546E7A"},
+            "blocks": [{"kind": "log", "title": "Log value", "category": "Helpers",
+                        "fields": {"value": '"hello"'}, "cpp": "std::cout << {value};"}],
+        }
+        app = SimpleNamespace(SPECS={}, RAY_BLOCKS={}, COLORS={})
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "helpers.json")
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump(manifest, stream)
+            installed, failures = addon_manager.install(app, [folder])
+        self.assertEqual(installed, ["helpers"])
+        self.assertEqual(failures, [])
+        self.assertIn("addon_helpers_log", app.SPECS)
+        self.assertEqual(app.RAY_BLOCKS["addon_helpers_log"][3], "std::cout << {value};")
+
+    def test_scratch_3_export_archive(self):
+        project = {
+            "main.cpp": {"blocks": [{
+                "kind": "started", "fields": {}, "pos": [45, 25],
+                "body": [
+                    {"kind": "sc_move", "fields": {"steps": "10"}},
+                    {"kind": "sc_forever", "fields": {}, "body": [
+                        {"kind": "sc_wait", "fields": {"secs": "1"}}]},
+                ],
+            }]},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "project.sb3")
+            write_sb3(path, project)
+            with zipfile.ZipFile(path) as archive:
+                document = json.loads(archive.read("project.json"))
+                stage = document["targets"][0]
+                blocks = stage["blocks"]
+                hat = next(block_id for block_id, block in blocks.items()
+                           if block["opcode"] == "event_whenflagclicked")
+                move = blocks[hat]["next"]
+                loop = blocks[move]["next"]
+                wait = blocks[loop]["inputs"]["SUBSTACK"][1]
+                self.assertEqual(blocks[move]["opcode"], "motion_movesteps")
+                self.assertEqual(blocks[loop]["opcode"], "control_forever")
+                self.assertEqual(blocks[wait]["opcode"], "control_wait")
+                self.assertEqual(blocks[wait]["parent"], loop)
+                for block_id, block in blocks.items():
+                    if block["next"]:
+                        self.assertEqual(blocks[block["next"]]["parent"], block_id)
+                    for value in block["inputs"].values():
+                        if value[0] == 2 and value[1]:
+                            self.assertEqual(blocks[value[1]]["parent"], block_id)
+                self.assertIn("project.json", archive.namelist())
+
+    def test_scratch_3_export_rejects_cpp_only_blocks(self):
+        with self.assertRaisesRegex(ScratchExportError, "not supported"):
+            write_sb3("unused.sb3", {
+                "main.cpp": {"blocks": [{"kind": "raw", "fields": {"code": "int x;"}}]}
+            })
 
     def test_multi_file_workspaces(self):
         player = configured("class_def", name="Player")

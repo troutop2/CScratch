@@ -1,11 +1,15 @@
 """Scratch-style canvas, palette and snapping interactions."""
 from copy import deepcopy
+from bisect import bisect_left, bisect_right
 import math
 import tkinter as tk
 from tkinter import ttk, font, simpledialog
 from sensing_blocks import REPORTERS, decode, encode, reporter, describe
+from font_support import FONT_FAMILY, register_bundled_font
 from ui_theme import BLUE, NAVY, SURFACE, MUTED, CANVAS
 
+
+register_bundled_font()
 
 CAP_BLOCKS = {"stop_events", "return", "break", "continue", "forever", "sc_forever"}
 ALT_MASK = 0x0008
@@ -35,6 +39,41 @@ def outline(x, y, w, h, hat=False, bottom=True):
         lower += [(x+35, y+h), (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h)]
     lower += [(x+r, y+h)]
     return top + lower + [(x, y+h-r)]
+
+
+def round_polygon(points, radius=2.8):
+    """Round polygon vertices without smoothing or reshaping its straight edges."""
+    if len(points) < 3 or radius <= 0:
+        return points
+    rounded = []
+    for i, corner in enumerate(points):
+        previous, following = points[i-1], points[(i+1) % len(points)]
+        incoming = math.hypot(previous[0]-corner[0], previous[1]-corner[1])
+        outgoing = math.hypot(following[0]-corner[0], following[1]-corner[1])
+        if incoming == 0 or outgoing == 0:
+            rounded.append(corner)
+            continue
+        r = min(radius, incoming*.45, outgoing*.45)
+        start = (corner[0] + (previous[0]-corner[0])*r/incoming,
+                 corner[1] + (previous[1]-corner[1])*r/incoming)
+        end = (corner[0] + (following[0]-corner[0])*r/outgoing,
+               corner[1] + (following[1]-corner[1])*r/outgoing)
+        rounded.extend((start,
+                        ((start[0]+2*corner[0]+end[0])*.25,
+                         (start[1]+2*corner[1]+end[1])*.25),
+                        end))
+    return rounded
+
+
+def wobble_coordinates(coords, amplitude, phase, origin=(0, 0)):
+    result = []
+    for i in range(0, len(coords), 2):
+        x, y = coords[i], coords[i+1]
+        result.extend((
+            x + amplitude * math.sin((y-origin[1])*.045 + phase),
+            y + amplitude*.3 * math.sin((x-origin[0])*.035 + phase + math.pi/2),
+        ))
+    return result
 
 
 class VisualWorkspace:
@@ -71,7 +110,7 @@ class VisualWorkspace:
         pc.pack(fill="both", expand=True)
         scroll.configure(command=pc.yview)
         pc.configure(yscrollcommand=scroll.set)
-        palette_font = font.Font(root=self, family="Segoe UI", size=9, weight="bold")
+        palette_font = font.Font(root=self, family=FONT_FAMILY, size=9, weight="bold")
         def geometry(spec, hat):
             text_width = palette_font.measure(spec[0])
             w = min(168, max(92, text_width + 22))
@@ -99,8 +138,9 @@ class VisualWorkspace:
                     else:
                         points = outline(4, y+10 if hat else y, w, h, hat,
                                          kind not in CAP_BLOCKS)
+                        points = round_polygon(points)
                         pc.create_polygon(*[v for p in points for v in p], fill=color,
-                                           outline=self.shade(color), smooth=True, splinesteps=8)
+                                           outline=self.shade(color))
                     pc.create_text(11, y+(10 if hat else 0)+h/2, anchor="w", text=spec[0],
                                    width=w-14, fill="#ffffff", font=palette_font)
                     y += step
@@ -188,7 +228,7 @@ class VisualWorkspace:
 
     def ensure_layout(self):
         x, y = 35, 45
-        for b in self.nodes:
+        for idx, b in enumerate(self.nodes):
             if "pos" in b or b.get("linked"):
                 continue
             b["pos"] = [x, y]
@@ -198,7 +238,6 @@ class VisualWorkspace:
             else:
                 b["linked"] = False
                 # Legacy projects have a single setup stack.
-                idx = self.nodes.index(b)
                 for following in self.nodes[idx+1:]:
                     if following["kind"] in self.block_roots or "pos" in following: break
                     following["linked"] = True
@@ -239,7 +278,7 @@ class VisualWorkspace:
 
     def part_layout(self, b):
         if not hasattr(self, "block_font"):
-            self.block_font = font.Font(root=self, family="Arial", size=10, weight="bold")
+            self.block_font = font.Font(root=self, family=FONT_FAMILY, size=10, weight="bold")
         result = []
         for part in self.block_parts(b):
             editable = isinstance(part, tuple)
@@ -255,13 +294,20 @@ class VisualWorkspace:
         return result
 
     def measure_block(self, b):
+        cache = getattr(self, "_measure_cache", None)
+        cached = cache.get(id(b)) if cache is not None else None
+        if cached is not None:
+            return cached
         width = max(105, 20 + sum(w+5 for _, _, w in self.part_layout(b)))
         head = 42 if b["kind"] in self.hat_kinds else 34
         height = head
         if "body" in b:
             body_h = self.measure_sequence(b["body"])
             if b["kind"] in self.hat_kinds:
-                return max([width] + [self.measure_block(v)[0] for v in b["body"]]), head + body_h
+                result = (max([width] + [self.measure_block(v)[0] for v in b["body"]]),
+                          head + body_h)
+                if cache is not None: cache[id(b)] = result
+                return result
             height += max(25, body_h) + 15
             width = max(width, 135)
             for child in b["body"]:
@@ -271,7 +317,9 @@ class VisualWorkspace:
                 height += 25 + max(25, other_h)
                 for child in b["otherwise"]:
                     width = max(width, 18+self.measure_block(child)[0])
-        return width, height
+        result = (width, height)
+        if cache is not None: cache[id(b)] = result
+        return result
 
     def measure_sequence(self, items):
         return (sum(self.measure_block(b)[1]-4 for b in items)
@@ -311,6 +359,7 @@ class VisualWorkspace:
 
     def draw(self, animate=False):
         if not hasattr(self, "canvas"): return
+        self._measure_cache = {}
         self.ensure_layout()
         c = self.canvas
         previous = {id(b): (l, t) for b, l, t, r, bot in self.block_boxes}
@@ -339,9 +388,10 @@ class VisualWorkspace:
             c.create_text(36*z, 76*z, anchor="nw", text="Choose a category, then drag a block here.",
                           fill=MUTED, font=("Segoe UI", 10))
         def poly(points, color, tag):
-            return c.create_polygon(*[v*z for point in points for v in point], fill=color,
+            rounded = round_polygon(points)
+            return c.create_polygon(*[v*z for point in rounded for v in point], fill=color,
                                     outline=self.shade(color), width=max(1, z),
-                                    smooth=True, splinesteps=8, tags=(tag,))
+                                    tags=(tag,))
         def render_list(items, x, y, parent=None, key=""):
             start = y
             for i, b in enumerate(items):
@@ -387,7 +437,7 @@ class VisualWorkspace:
                         self.field_boxes.append((b, key, px, cy-11, px+pw, cy+11))
                     c.create_text((px+(7 if key else 0))*z, cy*z, anchor="w", text=text,
                                   fill="#483629" if key else "white",
-                                  font=("Arial", max(7, int(10*z)), "bold"), tags=(tag,))
+                                  font=(FONT_FAMILY, max(7, int(10*z)), "bold"), tags=(tag,))
                     px += pw+5
                 self.block_boxes.append((b, x, y- (11 if kind in self.hat_kinds else 0), x+drawn_width,
                                          y+(head if kind in self.hat_kinds else h)))
@@ -424,6 +474,14 @@ class VisualWorkspace:
                 width = max(self.measure_block(block)[0] for block in stack)
                 self.snap_zones.append((self.nodes, start_index+len(stack), x,
                                         y+height, width, stack[-1]))
+        self.snap_zones.sort(key=lambda zone: zone[3])
+        self.snap_zone_ys = [zone[3] for zone in self.snap_zones]
+        node_items = {}
+        for item in c.find_all():
+            for tag in c.gettags(item):
+                if tag.startswith("node"):
+                    node_items.setdefault(tag, []).append(item)
+        self.node_items = node_items
         offsets = []
         if animate:
             for b, l, t, r, bot in self.block_boxes:
@@ -441,6 +499,7 @@ class VisualWorkspace:
                 for tag, dx, dy in offsets: c.move(tag, dx*step, dy*step)
                 if frame < 10: self.after(16, lambda: settle(frame+1))
             self.after(16, settle)
+        self._measure_cache = None
 
     def set_zoom(self, value):
         self.zoom = max(0.5, min(1.8, value))
@@ -498,6 +557,7 @@ class VisualWorkspace:
 
     def canvas_down(self, e):
         self.canvas.focus_set()
+        self.wobble_pointer = (e.x_root, e.y_root)
         z = self.zoom
         x, y = self.canvas.canvasx(e.x)/z, self.canvas.canvasy(e.y)/z
         b = next((b for b, l, t, r, bot in reversed(self.block_boxes)
@@ -507,9 +567,21 @@ class VisualWorkspace:
             kind = "duplicate" if e.state & ALT_MASK else "block"
             self.drag = (kind, b, e.x_root, e.y_root)
             self.drag_offset = next(((x-l, y-t) for v, l, t, r, bot in reversed(self.block_boxes) if v is b), (0, 0))
+            span = self.moving_range(b)
+            self.drag_subtree_ids = set()
+            if span:
+                items, start, end = span
+                def add_tree(node):
+                    self.drag_subtree_ids.add(id(node))
+                    for key in ("body", "otherwise"):
+                        for child in node.get(key, []):
+                            add_tree(child)
+                for node in items[start:end]:
+                    add_tree(node)
         else:
             self.selected = None
             self.drag = None
+            self.drag_subtree_ids = None
         self.update_selection()
         self.inspect()
 
@@ -551,6 +623,7 @@ class VisualWorkspace:
     def palette_down(self, e, kind):
         self.drag = ("palette", kind, e.x_root, e.y_root)
         self.drag_offset = (12, 12)
+        self.wobble_pointer = (e.x_root, e.y_root)
 
     def palette_up(self, e): self.drop(e)
     def canvas_up(self, e): self.drop(e)
@@ -558,13 +631,19 @@ class VisualWorkspace:
     def snap_target(self, x, y, b):
         best = None
         distance = 28
-        for items, index, sx, sy, width, parent in self.snap_zones:
+        zones = self.snap_zones
+        low = bisect_left(self.snap_zone_ys, y-distance)
+        high = bisect_right(self.snap_zone_ys, y+distance)
+        moving_ids = getattr(self, "drag_subtree_ids", None)
+        for items, index, sx, sy, width, parent in zones[low:high]:
             if b["kind"] in self.block_roots: continue
             vertical = abs(y-sy)
             if vertical >= distance: continue
             horizontal = max(0, sx-x, x-(sx+width))*.6
             d = vertical + horizontal
-            if d < distance and not self.descendant(b, parent):
+            if (d < distance and
+                    (id(parent) not in moving_ids if moving_ids is not None
+                     else not self.descendant(b, parent))):
                 best = (items, index, sx, sy)
                 distance = d
         return best
@@ -606,13 +685,16 @@ class VisualWorkspace:
         ids = []
         for node in items[start:end]:
             for child in descendants(node):
-                ids.extend(self.canvas.find_withtag("node" + str(id(child))))
+                ids.extend(self.node_items.get("node" + str(id(child)), ()))
         if not ids: return None
         bounds = self.canvas.bbox(*ids)
         if not bounds: return None
         left, top, right, bottom = bounds
         preview = tk.Canvas(self.ghost, width=max(1, right-left+4), height=max(1, bottom-top+4),
                             bg="#f5f6f8", highlightthickness=0)
+        self.ghost_canvas = preview
+        self.ghost_items = []
+        self.ghost_origin = (0, 0)
         for ident in ids:
             kind = self.canvas.type(ident)
             if kind not in ("polygon", "rectangle", "oval", "text", "line"): continue
@@ -620,19 +702,23 @@ class VisualWorkspace:
             coords = [v - (left-2 if i % 2 == 0 else top-2) for i, v in enumerate(coords)]
             options = {}
             keys = (("text", "fill", "font", "anchor", "justify", "width") if kind == "text"
-                    else ("fill", "outline", "width", "smooth", "splinesteps")
+                    else ("fill", "outline", "width")
                     if kind == "polygon" else ("fill", "outline", "width")
                     if kind != "line" else ("fill", "width"))
             for key in keys:
                 value = self.canvas.itemcget(ident, key)
                 if value: options[key] = value
-            getattr(preview, "create_" + kind)(*coords, **options)
+            preview_id = getattr(preview, "create_" + kind)(*coords, **options)
+            self.ghost_items.append((preview_id, coords))
         preview.pack()
         return left, top
 
     def drag_motion(self, e):
         if not self.drag: return
         kind, obj, sx, sy = self.drag
+        previous = getattr(self, "wobble_pointer", (sx, sy))
+        delta = (e.x_root-previous[0], e.y_root-previous[1])
+        self.wobble_pointer = (e.x_root, e.y_root)
         if not self.ghost and abs(e.x_root-sx)+abs(e.y_root-sy) < 7: return
         if not self.ghost:
             b = self.new_block(obj) if kind == "palette" else obj
@@ -652,18 +738,25 @@ class VisualWorkspace:
                 hat = b["kind"] in self.hat_kinds
                 preview = tk.Canvas(self.ghost, width=width+4, height=52 if hat else 40,
                                     bg="#f5f6f8", highlightthickness=0)
+                self.ghost_canvas = preview
+                self.ghost_items = []
+                self.ghost_origin = (0, 0)
                 points = outline(2, 12 if hat else 2, width, 34, hat,
                                  b["kind"] not in CAP_BLOCKS)
-                preview.create_polygon(*[v for p in points for v in p], fill=color,
-                                        outline=self.shade(color), smooth=True, splinesteps=8)
-                preview.create_text(11, 29 if hat else 19, anchor="w", text=self.block_text(b)[:48],
-                                    fill="white", font=("Arial", 10, "bold"))
+                polygon = [v for p in round_polygon(points) for v in p]
+                polygon_id = preview.create_polygon(*polygon, fill=color,
+                                                    outline=self.shade(color))
+                text_id = preview.create_text(11, 29 if hat else 19, anchor="w",
+                                              text=self.block_text(b)[:48], fill="white",
+                                              font=(FONT_FAMILY, 10, "bold"))
+                self.ghost_items = [(polygon_id, polygon), (text_id, [11, 29 if hat else 19])]
                 preview.pack()
                 self.ghost_offset = (12, 19)
             if kind == "block":
                 self.hide_drag_source(obj)
         self.update_ghost_position(e.x_root-self.ghost_offset[0],
                                    e.y_root-self.ghost_offset[1])
+        self.kick_wobble(*delta)
         c = self.canvas
         deleting = kind == "block" and self.over_palette(e.x_root, e.y_root)
         self.palette_hint.configure(text="Drop to delete" if deleting else "Block library",
@@ -693,13 +786,47 @@ class VisualWorkspace:
         if self.ghost:
             self.ghost.geometry(f"+{max(0,int(x))}+{max(0,int(y))}")
 
+    def kick_wobble(self, dx, dy):
+        if not getattr(self, "wobbly_blocks", False) or math.hypot(dx, dy) < 1:
+            return
+        self.wobble_amplitude = min(3.2, getattr(self, "wobble_amplitude", 0) +
+                                   min(1.0, math.hypot(dx, dy)*.16))
+        self.wobble_phase = math.atan2(dy, dx)
+        if not getattr(self, "wobble_timer", None):
+            self.animate_wobble()
+
+    def animate_wobble(self):
+        self.wobble_timer = None
+        canvas = getattr(self, "ghost_canvas", None)
+        amplitude = getattr(self, "wobble_amplitude", 0)
+        if not canvas or amplitude <= .08:
+            if canvas:
+                for item, coords in self.ghost_items:
+                    canvas.coords(item, *coords)
+            self.wobble_amplitude = 0
+            return
+        for item, coords in self.ghost_items:
+            canvas.coords(item, *wobble_coordinates(
+                coords, amplitude, self.wobble_phase, self.ghost_origin))
+        self.wobble_amplitude *= .82
+        self.wobble_phase += .38
+        self.wobble_timer = self.after(33, self.animate_wobble)
+
     def clear_drag_preview(self):
+        if getattr(self, "wobble_timer", None):
+            self.after_cancel(self.wobble_timer)
+            self.wobble_timer = None
         if self.ghost:
             self.ghost.destroy()
             self.ghost = None
+        self.ghost_canvas = None
+        self.ghost_items = []
+        self.wobble_amplitude = 0
+        self.wobble_pointer = None
         for tag in getattr(self, "drag_hidden_tags", ()):
             self.canvas.itemconfigure(tag, state="normal")
         self.drag_hidden_tags = []
+        self.drag_subtree_ids = None
         self.palette_hint.configure(text="Block library", fg=NAVY)
         self.clear_drop_indicator()
 

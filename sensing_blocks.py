@@ -14,6 +14,8 @@ REPORTERS = {
     "op_or": ("Or", {"a":"true", "b":"false"}, "bool", "({a} || {b})"),
     "op_not": ("Not", {"a":"true"}, "bool", "(!({a}))"),
     "op_math": ("Arithmetic", {"a":"0", "operator":"+", "b":"1"}, "number", "({a} {operator} {b})"),
+    "op_random": ("Pick random", {"from":"1", "to":"10"}, "number", "sc::random({from}, {to})"),
+    "op_join": ("Join text", {"a":'"hello "', "b":'"world"'}, "text", "sc::join({a}, {b})"),
 }
 KEYS = tuple("abcdefghijklmnopqrstuvwxyz0123456789") + ("space","up","down","left","right","enter","escape","shift","control","tab","backspace")
 OPTIONS = {"key": KEYS, "button": ("left","middle","right"),

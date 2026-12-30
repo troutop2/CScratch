@@ -17,8 +17,10 @@ if __name__ == "__main__":
 from project_hub import launch_home
 import blockcpp
 import scratch_features
+import addon_manager
 
 scratch_features.install(blockcpp)
+addon_manager.install(blockcpp)
 
 if __name__ == "__main__":
     launch_home()

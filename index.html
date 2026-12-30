@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CScratch Documentation</title>
+  <style>
+    :root { color-scheme: light; --blue:#167bc1; --dark:#18324e; --ink:#26364a; --muted:#52657a; --line:#d9e3ee; }
+    * { box-sizing:border-box; }
+    html { scroll-behavior:smooth; }
+    body { margin:0; background:#f3f7fc; color:var(--ink); font:16px/1.6 system-ui, sans-serif; }
+    header { background:var(--blue); color:white; }
+    .bar, main, footer { max-width:1080px; margin:auto; padding:0 24px; }
+    .bar { min-height:68px; display:flex; align-items:center; gap:12px; }
+    .brand { display:flex; align-items:center; gap:10px; font-size:1.45rem; font-weight:750; }
+    .brand img { width:38px; height:38px; object-fit:contain; }
+    nav { margin-left:auto; display:flex; flex-wrap:wrap; gap:16px; }
+    nav a { color:white; text-decoration:none; font-size:.94rem; }
+    a:hover { text-decoration:underline; }
+    a:focus-visible { outline:3px solid #e5a500; outline-offset:3px; }
+    .intro { padding:46px 0 28px; }
+    h1,h2,h3 { color:var(--dark); line-height:1.2; }
+    h1 { margin:0 0 10px; font-size:clamp(2rem,5vw,3.2rem); letter-spacing:-.045em; }
+    h2 { margin:0 0 16px; font-size:1.65rem; }
+    h3 { margin:0 0 6px; font-size:1.08rem; }
+    p { margin:0 0 12px; }
+    .intro p { max-width:720px; color:var(--muted); font-size:1.13rem; }
+    section { background:white; border:1px solid var(--line); border-radius:14px; padding:24px; margin:0 0 18px; scroll-margin-top:16px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
+    .card { background:#f5f9ff; border:1px solid var(--line); border-radius:10px; padding:15px; }
+    .card p { color:var(--muted); margin:0; font-size:.95rem; }
+    code, pre { font-family:Consolas, "Courier New", monospace; }
+    code { background:#eaf1fa; border-radius:4px; padding:2px 5px; }
+    pre { background:#19334f; color:#f2f7ff; padding:16px; border-radius:9px; overflow:auto; line-height:1.5; }
+    pre code { background:none; padding:0; color:inherit; }
+    li { margin:5px 0; }
+    .note { border-left:4px solid var(--blue); padding:10px 14px; background:#edf5ff; border-radius:4px; }
+    footer { padding-top:8px; padding-bottom:28px; color:var(--muted); font-size:.9rem; }
+    @media(max-width:650px) { .bar { flex-wrap:wrap; padding-top:12px; padding-bottom:12px; } nav { margin-left:0; gap:12px; } section { padding:18px; } .intro { padding-top:28px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <div class="brand"><img src="CScratch.png" alt="">CScratch</div>
+      <nav aria-label="Documentation">
+        <a href="#start">Get started</a><a href="#projects">Projects</a><a href="#blocks">Blocks</a><a href="#vulkan">Vulkan</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>CScratch documentation</h1>
+      <p>A lightweight, Scratch-style C++ editor for Windows and Linux. Connect visual blocks, build projects, and preview 2D and 3D scenes.</p>
+    </div>
+    <section id="start">
+      <h2>Get started</h2>
+      <p>Install Python 3.10 or newer with Tkinter and a C++ compiler such as GCC, Clang, or MSVC. Install CMake for multi-file projects.</p>
+      <pre><code>python -m pip install -r requirements.txt
+python cscratch.py</code></pre>
+      <p>On Linux, use <code>python3</code> if needed. Windows users can also open <code>CScratch.bat</code>. On Debian and Ubuntu, Tkinter is available through <code>python3-tk</code>.</p>
+      <p>Choose <strong>New project</strong> on the home page, select a project type, and save your project as a <code>.bcp.json</code> file.</p>
+    </section>
+    <section id="projects">
+      <h2>Project types</h2>
+      <div class="grid">
+        <article class="card"><h3>Terminal app</h3><p>Write console programs and add C++ headers or source files.</p></article>
+        <article class="card"><h3>2D game</h3><p>Arrange sprites and shapes with a Vulkan preview and object scripts.</p></article>
+        <article class="card"><h3>3D game</h3><p>Place cubes and import static OBJ, glTF, or GLB models.</p></article>
+        <article class="card"><h3>Desktop app</h3><p>Build console logic and design Qt layouts in a separate window.</p></article>
+      </div>
+    </section>
+    <section id="blocks">
+      <h2>Using blocks</h2>
+      <ol>
+        <li>Choose a category on the left and drag a block onto the workspace.</li>
+        <li>Connect blocks to a stack or drop them inside a control block.</li>
+        <li>Select a block to edit its fields. Double-click an input to edit it directly.</li>
+        <li>Drag a stack back to the palette to delete it. Use the zoom controls or middle-drag to navigate.</li>
+      </ol>
+      <p>Use <strong>Show C++ source</strong> to inspect generated code. Event blocks support program start, 60 Hz ticks, named timers, and signals carrying C++ values.</p>
+      <p>In game projects, select an object in the right panel to open its script. Use <strong>Import</strong> to add images, models, or C++ files.</p>
+    </section>
+    <section id="vulkan">
+      <h2>Vulkan preview</h2>
+      <p>2D and 3D projects require a Vulkan-compatible graphics driver and loader. The preview renders offscreen and displays the result in the editor.</p>
+      <ul>
+        <li><strong>Build</strong> compiles the project.</li>
+        <li><strong>Build &amp; Run</strong> compiles and starts it.</li>
+        <li><strong>Stop</strong> ends the running program.</li>
+        <li><strong>Fullscreen</strong> expands the preview.</li>
+      </ul>
+      <p>Change the output resolution in project settings. Use Vulkan Scene blocks and a timer or tick event to present frames.</p>
+      <p class="note">The current renderer supports static geometry and basic sprites. Full materials, animation, and GPU depth buffering are still pending.</p>
+    </section>
+    <section id="export">
+      <h2>Export and testing</h2>
+      <p>Export C++ for the generated source or export a project folder for the CMake files and assets. Scene exports include a Python Vulkan player.</p>
+      <pre><code>python -m unittest -v</code></pre>
+      <p>See <a href="README.md">README.md</a> for more about libraries, templates, and advanced project settings.</p>
+    </section>
+  </main>
+  <footer>CScratch documentation · Windows and Linux</footer>
+</body>
+</html>

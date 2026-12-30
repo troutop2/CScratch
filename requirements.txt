@@ -1,0 +1,2 @@
+# Sprite image decoding and resizing.
+Pillow>=10

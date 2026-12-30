@@ -11,7 +11,7 @@ def project_name(name):
             or any(not part for part in name.split("/"))
             or name.lower() in ("main.cpp", "cmakelists.txt")):
         raise ValueError("Use a relative file path such as src/app.cpp or app.hpp.")
-    if p.suffix.lower() not in (".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".glsl", ".vert", ".frag", ".comp"):
+    if p.suffix.lower() not in (".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh", ".glsl", ".vert", ".frag", ".comp", ".ui"):
         raise ValueError("Use a C++ source, header, or shader file extension.")
     return name
 
@@ -120,7 +120,7 @@ def workspace_cycles(dependencies, workspaces):
 def asset_name(name):
     p = PurePosixPath(name)
     allowed = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".wav", ".ogg", ".mp3",
-               ".flac", ".ttf", ".otf", ".obj", ".gltf", ".glb", ".svg", ".json", ".txt", ".csv", ".dat"}
+               ".flac", ".ttf", ".otf", ".obj", ".gltf", ".glb", ".svg", ".json", ".txt", ".csv", ".dat", ".bin"}
     if (not name or not re.fullmatch(r"[A-Za-z0-9_./ -]+", name) or p.is_absolute()
             or any(part in ("", ".", "..") for part in name.split("/"))
             or p.suffix.lower() not in allowed):

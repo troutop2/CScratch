@@ -2,6 +2,8 @@
 import math
 import tkinter as tk
 from tkinter import ttk, font, simpledialog
+from sensing_blocks import REPORTERS, decode, encode, reporter, describe
+from ui_theme import BLUE, NAVY, SURFACE, MUTED, CANVAS
 
 
 CAP_BLOCKS = {"stop_events", "return", "break", "continue"}
@@ -37,8 +39,8 @@ class VisualWorkspace:
     def build_palette(self, panes):
         self.palette_pane = palette = ttk.Frame(panes, padding=5, width=215)
         panes.add(palette, weight=0)
-        self.palette_hint = tk.Label(palette, text="Blocks", bg="#f4f5f8", fg="#555866",
-                                     font=("TkDefaultFont", 10, "bold"), pady=5)
+        self.palette_hint = tk.Label(palette, text="Block library", bg=SURFACE, fg=NAVY,
+                                     font=("Segoe UI", 12, "bold"), pady=7)
         self.palette_hint.pack(fill="x")
         context_values = getattr(self, "object_context_values", ())
         if context_values:
@@ -47,7 +49,7 @@ class VisualWorkspace:
                          state="readonly").pack(fill="x", pady=(0, 4))
         rail_frame = ttk.Frame(palette)
         rail_frame.pack(side="left", fill="y")
-        rail_canvas = tk.Canvas(rail_frame, width=73, highlightthickness=0, bg="#f4f5f8")
+        rail_canvas = tk.Canvas(rail_frame, width=85, highlightthickness=0, bg=SURFACE)
         rail_canvas.pack(side="left", fill="y")
         rail_scroll = ttk.Scrollbar(rail_frame, orient="vertical", command=rail_canvas.yview)
         rail_scroll.pack(side="right", fill="y")
@@ -59,13 +61,20 @@ class VisualWorkspace:
         pane.pack(side="left", fill="both", expand=True, padx=(5, 0))
         self.palette_category = tk.StringVar(value="Events")
         self.palette_query = tk.StringVar()
-        ttk.Entry(pane, textvariable=self.palette_query, width=16).pack(fill="x", pady=(3, 8))
+        ttk.Label(pane, text="Search blocks", style="Muted.TLabel").pack(anchor="w")
+        ttk.Entry(pane, textvariable=self.palette_query, width=18).pack(fill="x", pady=(2, 8))
         scroll = ttk.Scrollbar(pane, orient="vertical")
         scroll.pack(side="right", fill="y")
-        pc = tk.Canvas(pane, width=145, highlightthickness=0, bg="#f4f5f8")
+        pc = tk.Canvas(pane, width=178, highlightthickness=0, bg=SURFACE)
         pc.pack(fill="both", expand=True)
         scroll.configure(command=pc.yview)
         pc.configure(yscrollcommand=scroll.set)
+        palette_font = font.Font(root=self, family="Segoe UI", size=9, weight="bold")
+        def geometry(spec, hat):
+            text_width = palette_font.measure(spec[0])
+            w = min(168, max(92, text_width + 22))
+            h = 44 if text_width > w-14 else 29
+            return w, h, h + (20 if hat else 13)
         def populate(*args):
             pc.delete("all")
             query = self.palette_query.get().strip().lower()
@@ -78,29 +87,39 @@ class VisualWorkspace:
                          available(k) and
                          ((query in spec[0].lower() or query in category.lower()) if query else category == cat)]
                 if not kinds: continue
-                pc.create_text(5, y-7, anchor="w", text=category, fill="#555866", font=("TkDefaultFont", 9, "bold"))
+                pc.create_text(5, y-7, anchor="w", text=category.upper(), fill=MUTED, font=("Segoe UI", 9, "bold"))
                 y += 10
                 for kind, spec in kinds:
-                    w = min(138, max(82, len(spec[0])*6.6+18))
                     hat = kind in self.hat_kinds
-                    points = outline(4, y+10 if hat else y, w, 29, hat,
-                                     kind not in CAP_BLOCKS)
-                    pc.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
-                    pc.create_text(11, y+(25 if hat else 15), anchor="w", text=spec[0],
-                                   fill="#ffffff", font=("TkDefaultFont", 9, "bold"))
-                    y += 45 if hat else 38
-            pc.configure(scrollregion=(0, 0, 150, y+10))
+                    w, h, step = geometry(spec, hat)
+                    if kind in REPORTERS:
+                        pc.create_oval(4,y,4+w,y+h,fill=color,outline=self.shade(color))
+                    else:
+                        points = outline(4, y+10 if hat else y, w, h, hat,
+                                         kind not in CAP_BLOCKS)
+                        pc.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
+                    pc.create_text(11, y+(10 if hat else 0)+h/2, anchor="w", text=spec[0],
+                                   width=w-14, fill="#ffffff", font=palette_font)
+                    y += step
+            pc.configure(scrollregion=(0, 0, 178, y+10))
             pc.yview_moveto(0)
         def choose(cat):
             self.palette_category.set(cat)
             self.palette_query.set("")
+            highlight(cat)
             populate()
+        category_buttons = {}
+        def highlight(cat):
+            for name, button in category_buttons.items():
+                button.configure(bg="#d5e8fa" if name == cat else SURFACE,
+                                 relief="flat", fg=NAVY if name == cat else self.block_colors[name])
         for category, color in self.block_colors.items():
             short = {"Window & UI": "UI", "Text & Data": "Data", "2D / 3D": "Graphics"}.get(category, category)
             button = tk.Button(rail, text="●\n" + short, fg=color, relief="flat",
-                               bg="#f4f5f8", font=("TkDefaultFont", 8, "bold"),
+                               bg=SURFACE, font=("Segoe UI", 9, "bold"),
                                width=7, command=lambda cat=category: choose(cat))
             button.pack(fill="x", pady=1)
+            category_buttons[category] = button
             button.bind("<MouseWheel>", lambda e: rail_canvas.yview_scroll(-int(e.delta/120), "units"))
             button.bind("<Button-4>", lambda e: rail_canvas.yview_scroll(-1, "units"))
             button.bind("<Button-5>", lambda e: rail_canvas.yview_scroll(1, "units"))
@@ -131,14 +150,15 @@ class VisualWorkspace:
                          ((query in spec[0].lower() or query in category.lower()) if query else category == cat)]
                 if not kinds: continue
                 y += 10
-                for kind, _ in kinds:
-                    size = 45 if kind in self.hat_kinds else 38
+                for kind, spec in kinds:
+                    _, _, size = geometry(spec, kind in self.hat_kinds)
                     regions.append((y-8 if kind in self.hat_kinds else y, y+size-4, kind))
                     y += size
             pc.block_hits = regions
         def redraw(*args):
             old_populate()
             hits()
+        self.refresh_palette = redraw
         # Search updates both drawing and hit testing.
         self.palette_query.trace_add("write", redraw)
         if context_values:
@@ -155,6 +175,7 @@ class VisualWorkspace:
         # Category buttons also refresh the hit map.
         for button, cat in zip(rail.winfo_children(), self.block_colors):
             button.configure(command=lambda c=cat: choose_with_hits(c))
+        highlight(self.palette_category.get())
         redraw()
 
     @staticmethod
@@ -220,6 +241,10 @@ class VisualWorkspace:
         for part in self.block_parts(b):
             editable = isinstance(part, tuple)
             text, key = part if editable else (part, None)
+            node = decode(text)
+            if node: text = describe(node)
+            elif key == "target" and text == "@self": text = "this object"
+            elif key == "target" and text.startswith("@scene:"): text = text[7:]
             text = text.replace("\n", " ")
             if len(text) > 28: text = text[:27] + "…"
             width = self.block_font.measure(text) + (14 if editable else 0)
@@ -273,7 +298,12 @@ class VisualWorkspace:
         spacing = max(12, int(24*z))
         for x in range(0, int(max_x*z)+1, spacing):
             for y in range(0, int(max_y*z)+1, spacing):
-                c.create_oval(x, y, x+1.6, y+1.6, fill="#d3d6de", outline="", tags="dots")
+                c.create_oval(x, y, x+1.6, y+1.6, fill="#d5dfeb", outline="", tags="dots")
+        if not self.nodes:
+            c.create_text(36*z, 44*z, anchor="nw", text="Start a script",
+                          fill=NAVY, font=("Segoe UI", 16, "bold"))
+            c.create_text(36*z, 76*z, anchor="nw", text="Choose a category, then drag a block here.",
+                          fill=MUTED, font=("Segoe UI", 10))
         def poly(points, color, tag):
             return c.create_polygon(*[v*z for point in points for v in point], fill=color,
                                     outline=self.shade(color), width=max(1, z), tags=(tag,))
@@ -383,6 +413,24 @@ class VisualWorkspace:
         x, y = self.canvas.canvasx(e.x)/self.zoom, self.canvas.canvasy(e.y)/self.zoom
         for b, key, l, t, r, bot in reversed(self.field_boxes):
             if l <= x <= r and t <= y <= bot:
+                if decode(b["fields"][key]):
+                    from sensing_ui import edit_reporter
+                    def apply_expr(value):
+                        b["fields"][key] = value; self.selected = b; self.refresh(True)
+                    edit_reporter(self, b["fields"][key], apply_expr)
+                    return "break"
+                from editor_choices import field_choices, VARIABLE_FIELDS
+                opts = field_choices(b["kind"], key, self.nodes, b, getattr(self, "scene_objects", ()))
+                if opts or key in VARIABLE_FIELDS.get(b["kind"], ()):
+                    dlg = tk.Toplevel(self); dlg.title("Choose " + key); dlg.transient(self); dlg.grab_set()
+                    val = tk.StringVar(value=b["fields"][key])
+                    box = ttk.Combobox(dlg, textvariable=val, values=opts, width=26)
+                    box.pack(padx=12, pady=12)
+                    def apply_choice():
+                        b["fields"][key] = val.get(); self.selected = b; dlg.destroy(); self.refresh(True)
+                    ttk.Button(dlg, text="Apply", command=apply_choice).pack(pady=(0,12))
+                    box.focus_set()
+                    return "break"
                 if key == "code":
                     dialog = tk.Toplevel(self)
                     dialog.title("Edit C++ block")
@@ -408,6 +456,7 @@ class VisualWorkspace:
         return "break"
 
     def canvas_down(self, e):
+        self.canvas.focus_set()
         z = self.zoom
         x, y = self.canvas.canvasx(e.x)/z, self.canvas.canvasy(e.y)/z
         b = next((b for b, l, t, r, bot in reversed(self.block_boxes)
@@ -547,8 +596,8 @@ class VisualWorkspace:
         c = self.canvas
         c.delete("drop_indicator")
         deleting = kind == "block" and self.over_palette(e.x_root, e.y_root)
-        self.palette_hint.configure(text="Drop to delete" if deleting else "Blocks",
-                                    fg="#c0392b" if deleting else "#555866")
+        self.palette_hint.configure(text="Drop to delete" if deleting else "Block library",
+                                    fg="#a83e4a" if deleting else NAVY)
         if deleting: return
         x, y = e.x_root-c.winfo_rootx(), e.y_root-c.winfo_rooty()
         if 0 <= x < c.winfo_width() and 0 <= y < c.winfo_height():
@@ -581,7 +630,7 @@ class VisualWorkspace:
             self.ghost.destroy()
             self.ghost = None
         self.drag_pos = None
-        self.palette_hint.configure(text="Blocks", fg="#555866")
+        self.palette_hint.configure(text="Block library", fg=NAVY)
         self.canvas.delete("drop_indicator")
 
     def drop(self, e):
@@ -590,6 +639,19 @@ class VisualWorkspace:
         moved = abs(e.x_root-sx)+abs(e.y_root-sy) >= 7
         self.clear_drag_preview()
         self.drag = None
+        if kind == "palette" and obj in REPORTERS:
+            c = self.canvas
+            x = c.canvasx(e.x_root-c.winfo_rootx())/self.zoom
+            y = c.canvasy(e.y_root-c.winfo_rooty())/self.zoom
+            for b,key,l,t,r,bot in reversed(self.field_boxes):
+                if l <= x <= r and t <= y <= bot:
+                    if key not in ("value", "condition", "args", "a", "b"):
+                        continue
+                    b["fields"][key] = encode(reporter(obj))
+                    self.selected = b; self.refresh(True)
+                    return
+            self.status.configure(text="Drop a reporter into a block input.")
+            return
         if kind == "block" and not moved: return
         if kind == "block" and self.over_palette(e.x_root, e.y_root):
             span = self.moving_range(obj)

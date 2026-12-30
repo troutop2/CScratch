@@ -7,6 +7,8 @@ import tempfile
 import threading
 import re
 import base64
+import codecs
+import locale
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -18,6 +20,15 @@ from ray_blocks import RAY_BLOCKS, BUTTON_FIELDS, BUTTON_HELPER, TEXT_HELPER, AS
 from vector_editor import VectorEditor
 from object_model import (BLOCK_DIMENSIONS, OBJECT_CATEGORIES, OBJECT_PREAMBLE, block_available,
                           object_declaration, object_statement)
+from scene_blocks import SCENE_BLOCKS, SCENE_RUNTIME
+from scene_targets import SELF, PREFIX, targets_for, resolve_blocks
+from sensing_blocks import REPORTERS, SENSING_RUNTIME, decode
+from sensing_ui import edit_reporter
+from editor_choices import field_choices, variables_at, VARIABLE_FIELDS
+from ui_theme import apply_theme, BLUE, NAVY, CANVAS
+from project_panels import ProjectPanels
+from preview_scene import PROJECT_TYPES
+from desktop_designer import DesktopDesigner, qt_ui
 
 # Fields are editable C++ expressions or text. Bodies contain nested blocks.
 SPECS = {
@@ -46,6 +57,9 @@ SPECS = {
     "else": ("If / else", "Control", {"condition": "count > 0"}, True),
     "for": ("For loop", "Control", {"init": "int i = 0", "condition": "i < 5", "step": "++i"}, True),
     "while": ("While loop", "Control", {"condition": "count < 5"}, True),
+    "forever": ("Forever", "Control", {}, True),
+    "wait_until": ("Wait until", "Control", {"condition": "true"}, False),
+    "wait_seconds": ("Wait seconds", "Control", {"value": "1.0"}, False),
     "range": ("Range loop", "Control", {"item": "const auto& item", "range": "items"}, True),
     "scope": ("Scope", "Control", {}, True),
     "switch": ("Switch state", "Control", {"value": "state"}, True),
@@ -104,6 +118,9 @@ SPECS = {
     "raw": ("C++ statement", "Advanced", {"code": "// your code"}, False),
 }
 SPECS.update({k: (v[0], v[1], v[2], False) for k, v in RAY_BLOCKS.items()})
+SPECS.update({k: (v[0], "Vulkan Scene", v[1], False) for k, v in SCENE_BLOCKS.items()})
+SPECS.update({k: (v[0], "Sensing" if k.startswith("sense_") else "Operators", v[1], False)
+              for k, v in REPORTERS.items()})
 SPECS["ui_button"] = ("When button clicked", "Window & UI", BUTTON_FIELDS, True)
 
 def make_block(kind):
@@ -248,6 +265,16 @@ def label(b):
     if k == "case": return "Case  " + f["value"]
     if k == "if_payload": return "If " + f["payload"] + " is " + f["type"]
     if k == "ui_button": return "Button " + f["text"]
+    if k in ("scene_position", "scene_visible"):
+        target = f["name"]
+        if target == SELF: target = "this object"
+        elif target.startswith(PREFIX): target = target[len(PREFIX):]
+        return SPECS[k][0] + " · " + target
+    if k in BLOCK_DIMENSIONS:
+        target = f["target"]
+        if target == SELF: target = "this object"
+        elif target.startswith(PREFIX): target = target[len(PREFIX):]
+        return SPECS[k][0] + " · " + target + ("  " + ", ".join(v for key,v in f.items() if key != "target") if len(f)>1 else "")
     if k in RAY_BLOCKS: return SPECS[k][0] + ("  " + ", ".join(f.values()) if f else "")
     if k == "print": return "Print  " + f["value"]
     if k == "input": return "Read input into  " + f["name"]
@@ -317,6 +344,11 @@ def enum_definition(fields):
     body = ",\n".join("    " + value for value in values)
     return keyword + " " + fields["name"] + " {\n" + body + "\n};"
 
+def cpp_type(name):
+    return {"str": "std::string", "string": "std::string", "bool": "bool",
+            "integer": "int", "number": "double"}.get(name.strip(), name)
+
+
 def emit(nodes, depth=1):
     lines = []
     pad = "    " * depth
@@ -325,7 +357,7 @@ def emit(nodes, depth=1):
         if k in ROOT_ONLY or k in HATS: continue
         if k == "print": s = "std::cout << " + f["value"] + " << std::endl;"
         elif k == "input": s = "std::cin >> " + f["name"] + ";"
-        elif k == "declare": s = f["type"] + " " + f["name"] + (" = " + f["value"] if f["value"] else "") + ";"
+        elif k == "declare": s = cpp_type(f["type"]) + " " + f["name"] + (" = " + f["value"] if f["value"] else "") + ";"
         elif k == "assign": s = f["name"] + " = " + f["value"] + ";"
         elif k == "increment": s = "++" + f["name"] + ";"
         elif k == "call": s = f["name"] + "(" + f["args"] + ");"
@@ -347,6 +379,10 @@ def emit(nodes, depth=1):
         elif k == "erase": s = f["list"] + ".erase(" + f["list"] + ".begin() + " + f["index"] + ");"
         elif k == "file_open": s = "std::fstream " + f["name"] + "(" + f["path"] + ", " + f["mode"] + ");"
         elif k == "file_write": s = f["stream"] + " << " + f["value"] + ";"
+        elif k == "wait_until":
+            s = "while (!(" + f["condition"] + ")) std::this_thread::sleep_for(std::chrono::milliseconds(10));"
+        elif k == "wait_seconds":
+            s = "std::this_thread::sleep_for(std::chrono::duration<double>(" + f["value"] + "));"
         elif k in ("switch", "case", "default", "if_payload"):
             if k == "switch": head = "switch (" + f["value"] + ")"
             elif k == "case": head = "case " + f["value"] + ":"
@@ -359,6 +395,23 @@ def emit(nodes, depth=1):
             if k in ("case", "default"): lines.append(pad + "    break;")
             lines.append(pad + "}")
             continue
+        elif k == "scene_property": s = f["code"]
+        elif k == "scene_loop":
+            import hashlib
+            name = "scene_loop_" + hashlib.sha256(repr(b).encode()).hexdigest()[:12]
+            lines.append(pad + 'blockcpp::timer("' + name + '", 60, [=]() mutable {')
+            for child in b["body"]:
+                if child["kind"] == "scene_wait_until":
+                    lines.append(pad + "    if (!(" + child["fields"]["condition"] + ")) { csframe::present(); return; }")
+                else:
+                    lines.extend(emit([child], depth+1))
+            lines.append(pad + "    csframe::present();")
+            lines.append(pad + "});")
+            continue
+        elif k == "scene_wait_until":
+            s = ("while (!(" + f["condition"] + ")) { csframe::present(); "
+                 "std::this_thread::sleep_for(std::chrono::milliseconds(16)); }")
+        elif k in SCENE_BLOCKS: s = SCENE_BLOCKS[k][2].format_map(f)
         elif k in RAY_BLOCKS: s = RAY_BLOCKS[k][3].format_map(f)
         elif k in BLOCK_DIMENSIONS: s = object_statement(k, f)
         elif k == "ui_button":
@@ -372,8 +425,9 @@ def emit(nodes, depth=1):
             lines.extend(emit(b["body"], depth + 1))
             lines.append(pad + "}")
             continue
-        elif k in ("if", "else", "while", "for", "range"):
-            if k == "for": head = "for (" + f["init"] + "; " + f["condition"] + "; " + f["step"] + ")"
+        elif k in ("if", "else", "while", "for", "range", "forever"):
+            if k == "forever": head = "while (true)"
+            elif k == "for": head = "for (" + f["init"] + "; " + f["condition"] + "; " + f["step"] + ")"
             elif k == "range": head = "for (" + f["item"] + " : " + f["range"] + ")"
             else: head = ("while" if k == "while" else "if") + " (" + f["condition"] + ")"
             lines.append(pad + head + " {")
@@ -394,7 +448,7 @@ HATS = {"started", "ended", "tick", "timer", "receiver"}
 EVENTS = HATS | {"send", "timer_enable", "stop_events", "unpack", "if_payload"}
 
 def uses_events(nodes):
-    return any(b["kind"] in EVENTS or any(uses_events(b.get(key, [])) for key in ("body", "otherwise"))
+    return any(b["kind"] in EVENTS or b["kind"] == "scene_loop" or any(uses_events(b.get(key, [])) for key in ("body", "otherwise"))
                for b in nodes)
 
 def uses_raylib(nodes):
@@ -404,6 +458,23 @@ def uses_raylib(nodes):
 def any_kind(nodes, kind):
     return any(b["kind"] == kind or any(any_kind(b.get(key, []), kind)
                for key in ("body", "otherwise")) for b in nodes)
+
+def uses_scene(nodes):
+    return any(b["kind"] in SCENE_BLOCKS or b["kind"] in ("scene_property", "scene_loop", "scene_wait_until") or uses_sensing([b], False) or any(uses_scene(b.get(k, []))
+               for k in ("body", "otherwise")) for b in nodes)
+
+
+def uses_sensing(nodes, recursive=True):
+    return any(any(isinstance(v, str) and "csinput::" in v for v in b["fields"].values())
+               or recursive and any(uses_sensing(b.get(k, [])) for k in ("body", "otherwise"))
+               for b in nodes)
+
+
+def uses_console_input(nodes):
+    return any(b["kind"] in ("input", "getline") or
+               any(isinstance(v, str) and "std::cin" in v for v in b["fields"].values()) or
+               any(uses_console_input(b.get(k, [])) for k in ("body", "otherwise"))
+               for b in nodes)
 
 def event_registrations(nodes):
     lines = []
@@ -437,6 +508,7 @@ def generate(nodes, main_signature="int main()"):
 
 def generate_translation_unit(nodes, main_signature="int main()", extra_includes=()):
     headers = ["iostream", "string"]
+    if any(any_kind(nodes, k) for k in ("wait_until", "wait_seconds", "scene_wait_until")): headers.extend(["thread", "chrono"])
     if any_kind(nodes, "object_def"): headers.append("vector")
     if any_kind(nodes, "file_open"): headers.append("fstream")
     ray = uses_raylib(nodes)
@@ -456,6 +528,10 @@ def generate_translation_unit(nodes, main_signature="int main()", extra_includes
             lines.append(include_directive(header))
             existing.add(normalized)
     lines.append("")
+    if uses_scene(nodes):
+        lines.extend([SCENE_RUNTIME, ""])
+    if uses_sensing(nodes):
+        lines.extend([SENSING_RUNTIME, ""])
     if any_kind(nodes, "object_def"):
         lines.extend([OBJECT_PREAMBLE, ""])
     has_events = uses_events(nodes)
@@ -562,44 +638,104 @@ def flatten_nodes(nodes):
         for key in ("body", "otherwise"):
             yield from flatten_nodes(block.get(key, []))
 
-def generate_workspaces(workspaces, main_signature="int main()"):
+def generate_workspaces(workspaces, main_signature="int main()", scene_objects=None, resolution=(960,720)):
     if "main.cpp" not in workspaces:
         raise ValueError("A project must contain the main.cpp workspace.")
     dependencies = workspace_dependencies(workspaces)
-    main_blocks = workspaces["main.cpp"]["blocks"]
+    def blocks_for(name):
+        blocks = workspaces[name]["blocks"]
+        return resolve_blocks(blocks, name, scene_objects) if scene_objects is not None else blocks
+    main_blocks = blocks_for("main.cpp")
     main_source = append_project_includes(
         generate(main_blocks, main_signature), dependencies["main.cpp"], main_blocks)
     generated = {}
+    registrars = []
     for filename, workspace in workspaces.items():
         if filename == "main.cpp":
             continue
-        blocks = workspace["blocks"]
+        blocks = blocks_for(filename)
         if workspace_type(filename) == "header":
             generated[filename] = generate_header(blocks, dependencies[filename])
         else:
             generated[filename] = generate_translation_unit(blocks, None, dependencies[filename])
+            if uses_events(blocks):
+                import hashlib
+                registrar = "cscratch_register_" + hashlib.sha256(filename.encode()).hexdigest()[:16]
+                declarations = [b for b in blocks if b["kind"] == "declare"]
+                setup = [b for b in blocks if b["kind"] != "declare"]
+                generated[filename] += "\n" + "\n".join(
+                    ["static " + line.strip() for line in emit(declarations, 0)]
+                    + ["void " + registrar + "() {"]
+                    + emit(setup) + event_registrations(blocks) + ["}", ""])
+                registrars.append(registrar)
         workspace["dependencies"] = dependencies[filename]
+    if registrars:
+        marker = main_signature + " {"
+        if marker not in main_source:
+            raise ValueError("Cannot locate the main function for event registration.")
+        declarations = "\n".join("void " + name + "();" for name in registrars) + "\n"
+        calls = "\n".join("    " + name + "();" for name in registrars)
+        main_source = main_source.replace(marker, declarations + marker + "\n" + calls, 1)
+        if not uses_events(main_blocks):
+            main_source = RUNTIME + "\n" + main_source
+            main_source = main_source.replace("    return 0;\n}", "    blockcpp::run();\n    return 0;\n}", 1)
+    all_blocks = [b for name in workspaces for b in blocks_for(name)]
+    if uses_sensing(all_blocks):
+        if not uses_scene(main_blocks):
+            main_source = SCENE_RUNTIME + "\n" + SENSING_RUNTIME + "\n" + main_source
+        elif not uses_sensing(main_blocks):
+            main_source = main_source.replace(SCENE_RUNTIME, SCENE_RUNTIME + "\n" + SENSING_RUNTIME, 1)
+        init = [f"    csinput::stage_width={int(resolution[0])}; csinput::stage_height={int(resolution[1])};"]
+        for obj in scene_objects or []:
+            name = cpp_string(obj["name"])
+            for key, default in (("x",0),("y",0),("z",0),("width",80),("height",80),("scale_x",1),("scale_y",1)):
+                value = float(obj.get(key, default))
+                init.append(f"    csframe::set_number({name}, {cpp_string(key)}, {value});")
+        marker = main_signature + " {"
+        main_source = main_source.replace(marker, marker + "\n" + "\n".join(init), 1)
     workspaces["main.cpp"]["dependencies"] = dependencies["main.cpp"]
     return main_source, generated, workspace_cycles(dependencies, workspaces)
 
 COLORS = {"Events": "#d99500", "Control": "#e68a00", "Variables": "#e77716",
+          "Sensing": "#328db8", "Operators": "#459c50",
           "Functions": "#d94e73", "Output": "#397fce", "Text & Data": "#479a55",
           "Window & UI": "#368e99", "2D / 3D": "#5271c4", "Audio": "#b24bb4",
-          "Vulkan": "#a44864", "Advanced": "#596779", "Types": "#7d5ab5"}
+          "Vulkan": "#a44864", "Vulkan Scene": "#347ac4", "Advanced": "#596779", "Types": "#7d5ab5"}
 ROOT_ONLY = {"function", "include", "global", "prototype", "struct", "class_def", "object_def",
              "enum_def", "constant", "alias", "method_impl"} | HATS
 
-class Editor(VisualWorkspace, tk.Tk):
+class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
     block_specs = SPECS
     block_colors = COLORS
     block_roots = ROOT_ONLY
     hat_kinds = HATS
     object_context_values = ("All object types", *OBJECT_CATEGORIES)
     block_label = staticmethod(label)
-    new_block = staticmethod(make_block)
+    def new_block(self, kind):
+        block = make_block(kind)
+        if kind in BLOCK_DIMENSIONS or kind in ("scene_position", "scene_visible"):
+            choices = targets_for(kind, self.active_workspace, self.scene_objects, self.workspaces)
+            if choices: block["fields"]["target" if kind in BLOCK_DIMENSIONS else "name"] = choices[0][1]
+        return block
 
-    def __init__(self):
+    def __init__(self, project_path=None, on_home=None):
         super().__init__()
+        apply_theme(self)
+        self.on_home = on_home
+        self.project_type = "terminal"
+        self.project_name = Path(project_path).stem if project_path else "Untitled"
+        self.resolution = [960, 720]
+        self.scene_objects = []
+        self.desktop_ui = []
+        if project_path:
+            try:
+                metadata = json.loads(Path(project_path).read_text(encoding="utf-8-sig"))
+                self.project_type = metadata.get("project_type", "terminal")
+                if self.project_type not in PROJECT_TYPES: self.project_type = "terminal"
+                size = metadata.get("resolution", [960, 720])
+                if len(size) == 2 and all(isinstance(n, int) and 64 <= n <= 4096 for n in size):
+                    self.resolution = size
+            except (OSError, ValueError, TypeError): pass
         self.title("CScratch")
         try:
             original = tk.PhotoImage(file=str(Path(__file__).with_name("CScratch.png")))
@@ -630,7 +766,10 @@ class Editor(VisualWorkspace, tk.Tk):
         self.drag_pos = None
         self.ghost_timer = None
         self.temp = tempfile.TemporaryDirectory(prefix="blockcpp-")
+        self.frame_path = Path(self.temp.name) / "frame.json"
         self.events = queue.Queue()
+        self.input_lock = threading.Lock()
+        self.input_proc = None
         self.proc = None
         self.cancel = threading.Event()
         self.busy = False
@@ -640,6 +779,8 @@ class Editor(VisualWorkspace, tk.Tk):
         self.dirty = False
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.build_ui()
+        self.build_project_panels()
+        if project_path: self.load_project(project_path)
         self.refresh()
         self.after(100, self.poll)
 
@@ -659,10 +800,13 @@ class Editor(VisualWorkspace, tk.Tk):
             button.pack(side="left")
             return menu
         file_menu = header_menu("File")
+        if self.on_home:
+            file_menu.add_command(label="Project home", command=self.go_home)
         for title, action in [("New", self.new), ("Open", self.open), ("Save", self.save),
                               ("Export C++", self.export), ("Export project", self.export_project)]:
             file_menu.add_command(label=title, command=action)
         project_menu = header_menu("Project")
+        project_menu.add_command(label="Project settings", command=self.project_settings)
         project_menu.add_command(label="Project files and assets", command=self.project_dialog)
         project_menu.add_command(label="Vector editor", command=lambda: VectorEditor(self))
         menu = header_menu("Templates")
@@ -677,39 +821,58 @@ class Editor(VisualWorkspace, tk.Tk):
         tk.Button(bar, text="Settings", command=self.settings, bg="#147bc1", fg="white",
                   activebackground="#1067a5", activeforeground="white", relief="flat",
                   font=("Arial", 11, "bold")).pack(side="left", padx=5)
-        tk.Button(bar, text="■ Stop", command=self.stop, bg="#147bc1", fg="white",
+        tk.Button(bar, text="■ Stop", command=self.stop, bg="#a83e4a", fg="white",
+                  activebackground="#89313b", activeforeground="white", padx=9, pady=5,
                   relief="flat", font=("Arial", 10, "bold")).pack(side="right")
         self.runbtn = tk.Button(bar, text="▶ Build & Run", command=self.run, bg="#38a169",
                                 fg="white", relief="flat", padx=10, pady=5,
                                 font=("Arial", 11, "bold"))
         self.runbtn.pack(side="right", padx=4)
+        self.buildbtn = tk.Button(bar, text="Build", command=lambda: self.run(False), bg="#147bc1",
+                                  fg="white", relief="flat", font=("Arial", 10, "bold"))
+        self.buildbtn.pack(side="right", padx=4)
         tabs_bar = tk.Frame(self, bg="#e9eaf0", padx=8, pady=4)
         tabs_bar.pack(fill="x")
         tk.Label(tabs_bar, text="  ▣ Code  ", bg="white", fg="#146eae",
                  font=("Arial", 11, "bold"), padx=8, pady=5).pack(side="left")
         ttk.Button(tabs_bar, text="Project files & assets", command=self.project_dialog).pack(side="left", padx=5)
+        ttk.Button(tabs_bar, text="Project settings", command=self.project_settings).pack(side="left", padx=3)
+        self.designer_button = ttk.Button(tabs_bar, text="UI designer", command=lambda: DesktopDesigner(self),
+                                          state="normal" if self.project_type == "desktop" else "disabled")
+        self.designer_button.pack(side="left", padx=3)
         self.show_source = tk.BooleanVar(value=True)
         ttk.Checkbutton(tabs_bar, text="Show C++ source", variable=self.show_source,
                         command=self.toggle_source).pack(side="right", padx=6)
         self.show_output = tk.BooleanVar(value=False)
-        ttk.Checkbutton(tabs_bar, text="Build output", variable=self.show_output,
+        ttk.Checkbutton(tabs_bar, text="Console", variable=self.show_output,
                         command=self.toggle_output).pack(side="right", padx=6)
-        self.panes = panes = ttk.Panedwindow(self, orient="horizontal")
-        panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.layout_panes = ttk.Panedwindow(self, orient="vertical")
+        self.layout_panes.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        self.panes = panes = ttk.Panedwindow(self.layout_panes, orient="horizontal")
+        self.layout_panes.add(panes, weight=4)
+        self.console_height = 240
         self.build_palette(panes)
         middle = ttk.Frame(panes, padding=6)
         panes.add(middle, weight=3)
-        ttk.Label(middle, text="Workspace", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        ttk.Label(middle, text="Workspace", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(middle, text="Drag blocks onto the canvas · Double-click inputs to edit",
+                  style="Muted.TLabel").pack(anchor="w")
         tools = ttk.Frame(middle)
         tools.pack(fill="x", pady=5)
-        for title, fn in [("Copy", self.copy), ("Delete", self.delete), ("Fields", self.toggle_properties),
-                          ("−", lambda: self.set_zoom(self.zoom / 1.2)),
+        for title, fn in [("Copy", self.copy), ("Delete", self.delete), ("Properties", self.toggle_properties)]:
+            ttk.Button(tools, text=title, command=fn).pack(side="left", padx=2)
+        ttk.Separator(tools, orient="vertical").pack(side="left", fill="y", padx=5)
+        for title, fn in [("−", lambda: self.set_zoom(self.zoom / 1.2)),
                           ("100%", lambda: self.set_zoom(1.0)),
                           ("+", lambda: self.set_zoom(self.zoom * 1.2))]:
-            ttk.Button(tools, text=title, command=fn, width=7).pack(side="left", padx=1)
-        ttk.Button(tools, text="New file", command=self.add_workspace).pack(side="right", padx=2)
-        ttk.Button(tools, text="Rename", command=self.rename_workspace).pack(side="right", padx=2)
-        ttk.Button(tools, text="Delete file", command=self.delete_workspace).pack(side="right", padx=2)
+            ttk.Button(tools, text=title, command=fn, width=4).pack(side="left", padx=1)
+        files_button = ttk.Menubutton(tools, text="Scripts ▾")
+        files_menu = tk.Menu(files_button, tearoff=False)
+        for title, fn in (("New file", self.add_workspace), ("Rename file", self.rename_workspace),
+                          ("Delete file", self.delete_workspace)):
+            files_menu.add_command(label=title, command=fn)
+        files_button.configure(menu=files_menu)
+        files_button.pack(side="right", padx=2)
         self.workspace_tabs = ttk.Notebook(middle)
         self.workspace_tabs.pack(fill="both", expand=True)
         self.workspace_tabs.bind("<<NotebookTabChanged>>", self.on_workspace_tab_changed)
@@ -726,18 +889,37 @@ class Editor(VisualWorkspace, tk.Tk):
         self.source = tk.Text(source, wrap="none", font=("Consolas", 10), bg="#172332", fg="#e3edf8", padx=10, pady=10)
         self.source.pack(fill="both", expand=True)
         ttk.Button(right, text="Edit project files", command=self.project_dialog).pack(fill="x", pady=4)
-        self.output_panel = bottom = ttk.Notebook(self, height=150)
-        out = ttk.Frame(bottom)
-        bottom.add(out, text="Build output")
-        self.output = tk.Text(out, height=9, wrap="word", font=("Consolas", 10), bg="#101923", fg="#e0e9f2")
-        self.output.pack(fill="both", expand=True)
-        inp = ttk.Frame(bottom, padding=6)
-        bottom.add(inp, text="Input")
-        ttk.Label(inp, text="Console input for the next run").pack(anchor="w")
-        self.stdin = tk.Text(inp, height=6)
-        self.stdin.pack(fill="both", expand=True)
+        self.output_panel = out = ttk.Frame(self.layout_panes, padding=(6, 4))
+        heading = ttk.Frame(out)
+        heading.pack(fill="x")
+        ttk.Label(heading, text="Console", font=("TkDefaultFont", 10, "bold")).pack(side="left")
+        ttk.Button(heading, text="Clear", command=lambda: self.output.delete("1.0", "end")).pack(side="right")
+        output_area = ttk.Frame(out)
+        output_area.pack(fill="both", expand=True)
+        scroll = ttk.Scrollbar(output_area, orient="vertical")
+        scroll.pack(side="right", fill="y")
+        self.output = tk.Text(output_area, height=9, wrap="word", font=("Consolas", 10),
+                              bg="#101923", fg="#e0e9f2", yscrollcommand=scroll.set)
+        self.output.pack(side="left", fill="both", expand=True)
+        scroll.configure(command=self.output.yview)
+        console = tk.Frame(out, bg="#101923", padx=8, pady=5)
+        console.pack(fill="x")
+        self.console_hint = tk.Label(console, text=">", bg="#101923", fg="#72c4ff",
+                                     font=("Consolas", 12, "bold"))
+        self.console_hint.pack(side="left", padx=(0, 6))
+        self.console_line = tk.StringVar()
+        self.console_entry = tk.Entry(console, textvariable=self.console_line, state="disabled",
+                                      bg="#101923", fg="#e0e9f2", disabledbackground="#101923",
+                                      insertbackground="white", font=("Consolas", 10), relief="flat")
+        self.console_entry.pack(side="left", fill="x", expand=True)
+        self.console_entry.bind("<Return>", lambda e: (self.send_console_line(), "break")[1])
+        self.console_entry.bind("<Control-d>", lambda e: (self.end_console_input(), "break")[1])
+        self.send_button = ttk.Button(console, text="Send ↵", command=self.send_console_line, state="disabled")
+        self.send_button.pack(side="left", padx=4)
+        self.eof_button = ttk.Button(console, text="End input", command=self.end_console_input, state="disabled")
+        self.eof_button.pack(side="left")
         self.status = ttk.Label(self, text="Ready", padding=(10, 4))
-        self.status.pack(fill="x")
+        self.status.pack(side="bottom", fill="x", before=self.layout_panes)
         self.show_source.set(False)
         self.toggle_source()
         self.bind("<Escape>", lambda e: self.cancel_drag())
@@ -751,6 +933,10 @@ class Editor(VisualWorkspace, tk.Tk):
         return ("H  " if kind == "header" else "C++  ") + Path(name).name
 
     def palette_kind_available(self, kind):
+        if kind in SCENE_BLOCKS:
+            if self.project_type not in ("2d", "3d"): return False
+            if kind in ("scene_cube", "scene_mesh"): return self.project_type == "3d"
+            if kind in ("scene_rect", "scene_ellipse", "scene_sprite"): return self.project_type == "2d"
         return block_available(kind, self.object_context_var.get())
 
     def add_workspace_page(self, name):
@@ -760,7 +946,7 @@ class Editor(VisualWorkspace, tk.Tk):
         canvasframe.pack(fill="both", expand=True)
         canvasframe.rowconfigure(0, weight=1)
         canvasframe.columnconfigure(0, weight=1)
-        canvas = tk.Canvas(canvasframe, bg="#f5f6f8", highlightthickness=0)
+        canvas = tk.Canvas(canvasframe, bg=CANVAS, highlightthickness=0)
         scroll = ttk.Scrollbar(canvasframe, orient="vertical", command=canvas.yview)
         horizontal = ttk.Scrollbar(canvasframe, orient="horizontal", command=canvas.xview)
         canvas.grid(row=0, column=0, sticky="nsew")
@@ -769,6 +955,8 @@ class Editor(VisualWorkspace, tk.Tk):
         canvas.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
         canvas.bind("<Configure>", lambda _event, c=canvas: self.draw() if c is self.canvas else None)
         canvas.bind("<ButtonPress-1>", self.canvas_down)
+        canvas.bind("<Delete>", lambda _e: self.delete())
+        canvas.bind("<Control-c>", lambda _e: self.copy())
         canvas.bind("<Double-Button-1>", self.canvas_double)
         canvas.bind("<B1-Motion>", self.drag_motion)
         canvas.bind("<ButtonRelease-1>", self.canvas_up)
@@ -851,10 +1039,13 @@ class Editor(VisualWorkspace, tk.Tk):
         canvas = self.workspace_canvases.pop(old)
         self.workspace_pages[name] = page
         self.workspace_canvases[name] = canvas
+        for obj in self.scene_objects:
+            if obj.get("script") == old: obj["script"] = name
         self.workspace_tabs.tab(page, text=self.workspace_tab_label(name))
         self.activate_workspace(name)
         self.dirty = True
         self.refresh()
+        self.populate_scene_tree()
 
     def delete_workspace(self):
         name = self.active_workspace
@@ -868,15 +1059,22 @@ class Editor(VisualWorkspace, tk.Tk):
             message += "\n\nThese workspaces depend on it:\n" + "\n".join(dependents)
         if not messagebox.askyesno("Delete workspace", message, parent=self):
             return
+        self.remove_workspace(name)
+
+    def remove_workspace(self, name):
+        if name == "main.cpp" or name not in self.workspaces: return
         page = self.workspace_pages.pop(name)
         self.workspace_canvases.pop(name)
         self.workspace_tabs.forget(page)
         page.destroy()
         self.workspaces.pop(name)
+        for obj in self.scene_objects:
+            if obj.get("script") == name: obj.pop("script", None)
         self.activate_workspace("main.cpp")
         self.workspace_tabs.select(self.workspace_pages["main.cpp"])
         self.dirty = True
         self.refresh()
+        self.populate_scene_tree()
 
     def flatten(self, nodes=None, depth=0, parent=None, key=""):
         if nodes is None: nodes = self.nodes
@@ -900,21 +1098,28 @@ class Editor(VisualWorkspace, tk.Tk):
         self.source.configure(state="disabled")
         self.draw(animate=changed)
         self.inspect()
+        if changed and getattr(self, "project_dock", None): self.queue_preview()
 
     def current_workspace_source(self):
         dependencies = workspace_dependencies(self.workspaces)
         for name, items in dependencies.items():
             self.workspaces[name]["dependencies"] = items
-        blocks = self.workspaces[self.active_workspace]["blocks"]
+        blocks = resolve_blocks(self.workspaces[self.active_workspace]["blocks"], self.active_workspace, self.scene_objects)
         if self.active_workspace == "main.cpp":
-            return append_project_includes(generate(blocks, self.main_signature),
-                                           dependencies[self.active_workspace], blocks)
+            return self.configure_runtime(append_project_includes(generate(blocks, self.main_signature),
+                                           dependencies[self.active_workspace], blocks))
         if workspace_type(self.active_workspace) == "header":
-            return generate_header(blocks, dependencies[self.active_workspace])
-        return generate_translation_unit(blocks, None, dependencies[self.active_workspace])
+            return self.configure_runtime(generate_header(blocks, dependencies[self.active_workspace]))
+        return self.configure_runtime(generate_translation_unit(blocks, None, dependencies[self.active_workspace]))
+
+    def configure_runtime(self, source):
+        w, h = self.resolution
+        return source.replace("const float W = 960, H = 720, S = 3;",
+                              f"const float W = {w}, H = {h}, S = 3;")
 
     def generated_project_sources(self):
-        return generate_workspaces(self.workspaces, self.main_signature)
+        main, generated, cycles = generate_workspaces(self.workspaces, self.main_signature, self.scene_objects, self.resolution)
+        return self.configure_runtime(main), {k: self.configure_runtime(v) for k,v in generated.items()}, cycles
 
     def project_files_with_generated(self, generated):
         files = dict(self.files)
@@ -924,10 +1129,14 @@ class Editor(VisualWorkspace, tk.Tk):
                 raise ValueError("A visual workspace conflicts with project file " + name)
             files[name] = source
             used.add(name.lower())
+        if self.project_type == "desktop" and self.desktop_ui:
+            if "ui/main.ui" in files: raise ValueError("ui/main.ui already exists.")
+            files["ui/main.ui"] = qt_ui(self.desktop_ui)
         return files
 
     def project_uses(self, predicate):
-        return any(predicate(workspace["blocks"]) for workspace in self.workspaces.values())
+        return any(predicate(resolve_blocks(workspace["blocks"], name, self.scene_objects))
+                   for name, workspace in self.workspaces.items())
 
     @staticmethod
     def format_cycles(cycles):
@@ -947,9 +1156,31 @@ class Editor(VisualWorkspace, tk.Tk):
             row = ttk.Frame(self.inspector)
             row.pack(fill="x", pady=2)
             ttk.Label(row, text=name.capitalize(), width=10).pack(side="left")
-            var = tk.StringVar(value=value)
-            entry = ttk.Entry(row, textvariable=var)
+            is_target = (name == "target" and b["kind"] in BLOCK_DIMENSIONS or
+                         name == "name" and b["kind"] in ("scene_position", "scene_visible"))
+            choices = targets_for(b["kind"], self.active_workspace, self.scene_objects, self.workspaces) if is_target else []
+            display_to_target = dict(choices)
+            target_to_display = {target: title for title, target in choices}
+            var = tk.StringVar(value=target_to_display.get(value, value))
+            options = field_choices(b["kind"], name, self.nodes, b, self.scene_objects)
+            if is_target:
+                entry = ttk.Combobox(row, textvariable=var, values=list(display_to_target))
+            elif options or name in VARIABLE_FIELDS.get(b["kind"], ()):
+                entry = ttk.Combobox(row, textvariable=var, values=options)
+            else:
+                entry = ttk.Entry(row, textvariable=var)
             entry.pack(side="left", fill="x", expand=True)
+            if name in ("value", "condition", "args", "a", "b") and b["kind"] not in REPORTERS:
+                def edit_input(v=var, block=b):
+                    edit_reporter(self, v.get(), v.set, tuple(variables_at(self.nodes, block)), self.scene_objects)
+                ttk.Button(row, text="Block…", command=edit_input).pack(side="right")
+            if name in ("value", "condition", "args", "a", "b") and b["kind"] not in REPORTERS:
+                names = tuple(variables_at(self.nodes, b))
+                if names:
+                    menu = ttk.Menubutton(row, text="Variables")
+                    popup = tk.Menu(menu, tearoff=False)
+                    for item in names: popup.add_command(label=item, command=lambda n=item, v=var: v.set(n))
+                    menu.configure(menu=popup); menu.pack(side="right")
             if name in ("code", "signature"):
                 def edit_field(v=var, title=name):
                     win = tk.Toplevel(self)
@@ -966,8 +1197,8 @@ class Editor(VisualWorkspace, tk.Tk):
                     ttk.Button(win, text="Apply", command=apply).pack(pady=5)
                     text.focus_set()
                 ttk.Button(row, text="Edit…", command=edit_field).pack(side="right", padx=3)
-            def update(*args, key=name, v=var, block=b):
-                block["fields"][key] = v.get()
+            def update(*args, key=name, v=var, block=b, mapping=display_to_target):
+                block["fields"][key] = mapping.get(v.get(), v.get())
                 self.dirty = True
                 self.title("CScratch" + (" — " + os.path.basename(self.path) if self.path else "") + " *")
                 self.source.configure(state="normal")
@@ -1041,10 +1272,19 @@ class Editor(VisualWorkspace, tk.Tk):
             self.panes.forget(self.source_pane)
 
     def toggle_output(self):
+        visible = str(self.output_panel) in self.layout_panes.panes()
         if self.show_output.get():
-            self.output_panel.pack(side="bottom", fill="x", padx=8, pady=(0, 6), before=self.status)
-        else:
-            self.output_panel.pack_forget()
+            if not visible:
+                self.layout_panes.add(self.output_panel, weight=1)
+                def size_console():
+                    if str(self.output_panel) not in self.layout_panes.panes(): return
+                    height = self.layout_panes.winfo_height()
+                    if height > 1:
+                        self.layout_panes.sashpos(0, max(80, height - min(self.console_height, height//2)))
+                self.after_idle(size_console)
+        elif visible:
+            self.console_height = max(120, self.layout_panes.winfo_height() - self.layout_panes.sashpos(0))
+            self.layout_panes.forget(self.output_panel)
 
     def template(self, vulkan):
         nodes = sample()
@@ -1128,15 +1368,20 @@ class Editor(VisualWorkspace, tk.Tk):
                     asset_name(name)
                     if any(n.lower() == name.lower() for n in self.assets):
                         raise ValueError("An asset with this path already exists.")
-                    self.assets[name] = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                    raw = Path(path).read_bytes()
+                    size = None
+                    if self.project_type == "2d" and Path(name).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".svg"):
+                        from svg_render import sprite_size
+                        size = sprite_size(raw, Path(name).suffix.lower())
+                    self.assets[name] = base64.b64encode(raw).decode("ascii")
+                    if size: self.add_scene_entity("sprite", name, size)
                     self.dirty = True
                     update()
-                except (ValueError, OSError) as e: messagebox.showerror("Import failed", str(e), parent=dialog)
+                except (ValueError, OSError, ImportError) as e: messagebox.showerror("Import failed", str(e), parent=dialog)
             def remove_asset():
                 choice = items.curselection()
-                if choice and messagebox.askyesno("Remove asset", "Remove selected asset?", parent=dialog):
-                    self.assets.pop(items.get(choice[0]), None)
-                    self.dirty = True
+                if choice:
+                    self.delete_project_asset(items.get(choice[0]), dialog)
                     update()
             def finish():
                 dialog.destroy()
@@ -1228,12 +1473,22 @@ class Editor(VisualWorkspace, tk.Tk):
             files = self.project_files_with_generated(generated)
             write_project(folder, main_source, files, self.vulkan, self.cmake_extra,
                           self.project_uses(uses_raylib), self.project_uses(uses_events), self.assets)
+            if self.project_type in ("2d", "3d"):
+                for module in ("cscratch_player.py", "vulkan_preview.py", "vulkan_pipeline.py", "spirv_shaders.py",
+                               "preview_scene.py", "svg_support.py", "svg_render.py", "simple_svg.py",
+                               "image_pixels.py", "input_bridge.py", "requirements.txt", "requirements-svg.txt"):
+                    shutil.copy2(Path(__file__).with_name(module), Path(folder)/module)
+                scene_doc = {"project_type":self.project_type, "resolution":self.resolution,
+                             "scene_objects":self.scene_objects, "asset_paths":list(self.assets)}
+                (Path(folder)/"cscratch_scene.json").write_text(json.dumps(scene_doc, indent=2), encoding="utf-8")
             if cycles:
                 messagebox.showwarning("Circular header dependencies", self.format_cycles(cycles), parent=self)
             self.status.configure(text="Project exported to " + folder)
         except (OSError, ValueError) as e: messagebox.showerror("Export failed", str(e))
 
     def new(self):
+        if self.on_home:
+            return self.go_home()
         if self.discard_ok():
             self.nodes, self.selected, self.path, self.dirty = [], None, None, False
             self.active_workspace = "main.cpp"
@@ -1243,7 +1498,18 @@ class Editor(VisualWorkspace, tk.Tk):
             self.assets = {}
             self.cmake_extra = ""
             self.main_signature = "int main()"
+            self.scene_objects, self.desktop_ui = [], []
             self.refresh()
+
+    def go_home(self):
+        if not self.on_home or not self.discard_ok(): return
+        callback = self.on_home
+        self.stop()
+        if self.preview_renderer: self.preview_renderer.close()
+        self.destroy()
+        try: self.temp.cleanup()
+        except OSError: pass
+        callback()
     def save(self):
         path = self.path or filedialog.asksaveasfilename(defaultextension=".bcp.json", filetypes=[("BlockCpp project", "*.bcp.json"), ("JSON", "*.json")])
         if not path: return False
@@ -1257,8 +1523,14 @@ class Editor(VisualWorkspace, tk.Tk):
                            "workspaces": workspace_data, "active_workspace": self.active_workspace,
                            "files": self.files, "vulkan": self.vulkan,
                            "cmake_extra": self.cmake_extra, "main_signature": self.main_signature,
-                           "assets": self.assets}, f, indent=2)
+                           "assets": self.assets, "name": self.project_name,
+                           "project_type": self.project_type, "resolution": self.resolution,
+                           "scene_objects": self.scene_objects, "desktop_ui": self.desktop_ui}, f, indent=2)
             self.path, self.dirty = path, False
+            try:
+                from project_hub import remember
+                remember(path)
+            except OSError: pass
             self.refresh()
             return True
         except OSError as e:
@@ -1268,6 +1540,9 @@ class Editor(VisualWorkspace, tk.Tk):
         if not self.discard_ok(): return
         path = filedialog.askopenfilename(filetypes=[("BlockCpp project", "*.bcp.json *.json"), ("All files", "*")])
         if not path: return
+        self.load_project(path)
+
+    def load_project(self, path):
         try:
             with open(path, encoding="utf-8-sig") as f: project = json.load(f)
             files = project.get("files", {})
@@ -1325,9 +1600,19 @@ class Editor(VisualWorkspace, tk.Tk):
             self.path, self.selected, self.dirty = path, None, False
             self.files, self.vulkan = files, bool(project.get("vulkan", False))
             self.assets = assets
+            kind = project.get("project_type", "terminal")
+            self.project_type = kind if kind in PROJECT_TYPES else "terminal"
+            size = project.get("resolution", [960, 720])
+            self.resolution = size if (isinstance(size, list) and len(size) == 2
+                and all(isinstance(n, int) and 64 <= n <= 4096 for n in size)) else [960, 720]
+            self.project_name = str(project.get("name", Path(path).stem))
+            self.scene_objects = project.get("scene_objects", [])
+            self.desktop_ui = project.get("desktop_ui", [])
+            self.scene_selection = None
             self.cmake_extra = str(project.get("cmake_extra", ""))
             self.main_signature = str(project.get("main_signature", "int main()"))
             self.rebuild_workspace_tabs()
+            self.configure_project_panels()
             self.refresh()
         except (OSError, ValueError, KeyError, TypeError) as e: messagebox.showerror("Open failed", str(e))
     def export(self):
@@ -1357,13 +1642,18 @@ class Editor(VisualWorkspace, tk.Tk):
     def log(self, text):
         self.output.insert("end", text)
         self.output.see("end")
-    def run(self):
+    def run(self, run_after=True):
         if self.busy: return
+        self.console_wants_input = run_after and self.project_uses(uses_console_input)
+        self.console_line.set("")
+        try: self.frame_path.unlink(missing_ok=True)
+        except OSError: pass
+        self.runtime_scene, self.frame_stamp = None, None
         self.show_output.set(True)
         self.toggle_output()
         if (len(self.workspaces) > 1 or self.vulkan or self.files or self.assets
                 or self.cmake_extra.strip() or self.project_uses(uses_raylib)):
-            return self.run_project()
+            return self.run_project(run_after)
         compiler = self.detect()
         self.output.delete("1.0", "end")
         if not compiler:
@@ -1382,42 +1672,30 @@ class Editor(VisualWorkspace, tk.Tk):
         else:
             cmd = [compiler, "-std=c++17", "-Wall", "-Wextra", src, "-o", exe]
             if self.project_uses(uses_events) and os.name != "nt": cmd.append("-pthread")
-        data = self.stdin.get("1.0", "end-1c")
+        data = None
         workdir = str(Path(self.path).resolve().parent) if self.path else os.getcwd()
         self.busy = True
         self.cancel.clear()
         self.runbtn.configure(state="disabled")
+        self.buildbtn.configure(state="disabled")
         self.status.configure(text="Building…")
         self.log("Building with " + compiler + "\n")
+        run_env = os.environ.copy()
+        run_env["CSCRATCH_FRAME_PATH"] = str(self.frame_path)
+        run_env["CSCRATCH_INPUT_PATH"] = str(Path(self.temp.name)/"input.txt")
         def worker():
             try:
-                for command, inp in ((cmd, None), ([exe], data)):
-                    if self.cancel.is_set(): break
-                    self.proc = subprocess.Popen(command, cwd=self.temp.name if command is cmd else workdir, stdin=subprocess.PIPE,
-                                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                 text=True, errors="replace")
-                    if self.cancel.is_set(): self.proc.terminate()
-                    try:
-                        if inp: self.proc.stdin.write(inp)
-                        self.proc.stdin.close()
-                    except (BrokenPipeError, OSError): pass
-                    for line in self.proc.stdout:
-                        self.events.put(("log", line))
-                    self.proc.stdout.close()
-                    code = self.proc.wait()
-                    self.proc = None
-                    if self.cancel.is_set(): break
-                    if code:
-                        self.events.put(("log", "\nExited with code " + str(code) + "\n"))
-                        break
-                    if command is cmd: self.events.put(("log", "Build succeeded. Running…\n"))
-                    else: self.events.put(("log", "\nProgram exited successfully.\n"))
+                if not self.execute_command(cmd, self.temp.name, env=run_env): return
+                self.events.put(("log", "Build succeeded." + (" Running…" if run_after else "") + "\n"))
+                if run_after and not self.cancel.is_set():
+                    if self.execute_command([exe], workdir, data, run_env, interactive=True):
+                        self.events.put(("log", "\nProgram exited successfully.\n"))
             except OSError as e: self.events.put(("log", str(e) + "\n"))
             finally:
                 if self.cancel.is_set(): self.events.put(("log", "Stopped.\n"))
                 self.events.put(("done", ""))
         threading.Thread(target=worker, daemon=True).start()
-    def run_project(self):
+    def run_project(self, run_after=True):
         cmake = shutil.which("cmake")
         if not cmake:
             self.output.delete("1.0", "end")
@@ -1444,9 +1722,12 @@ class Editor(VisualWorkspace, tk.Tk):
         run_env = os.environ.copy()
         run_env["BLOCKCPP_ASSET_DIR"] = str(src)
         run_env["BLOCKCPP_SHADER_DIR"] = str(build / "shaders")
+        run_env["CSCRATCH_FRAME_PATH"] = str(self.frame_path)
+        run_env["CSCRATCH_INPUT_PATH"] = str(Path(self.temp.name)/"input.txt")
         self.busy = True
         self.cancel.clear()
         self.runbtn.configure(state="disabled")
+        self.buildbtn.configure(state="disabled")
         self.status.configure(text="Building project…")
         def worker():
             try:
@@ -1454,6 +1735,9 @@ class Editor(VisualWorkspace, tk.Tk):
                     if self.cancel.is_set(): return
                     self.events.put(("log", " ".join(command) + "\n"))
                     if not self.execute_command(command, root): return
+                if not run_after:
+                    self.events.put(("log", "Build succeeded.\n"))
+                    return
                 suffix = ".exe" if os.name == "nt" else ""
                 candidates = [build / "bin" / ("blockcpp_app" + suffix),
                               build / "bin" / "Debug" / ("blockcpp_app" + suffix)]
@@ -1463,30 +1747,80 @@ class Editor(VisualWorkspace, tk.Tk):
                     return
                 if self.cancel.is_set(): return
                 self.events.put(("log", "Build succeeded. Running…\n"))
-                if self.execute_command([str(exe)], workdir, data, run_env):
+                if self.execute_command([str(exe)], workdir, env=run_env, interactive=True):
                     self.events.put(("log", "\nProgram exited successfully.\n"))
             except OSError as e: self.events.put(("log", str(e) + "\n"))
             finally:
                 if self.cancel.is_set(): self.events.put(("log", "Stopped.\n"))
                 self.events.put(("done", ""))
-        data = self.stdin.get("1.0", "end-1c")
         threading.Thread(target=worker, daemon=True).start()
 
-    def execute_command(self, command, cwd, data=None, env=None):
-        self.proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     text=True, errors="replace", env=env)
-        if self.cancel.is_set(): self.proc.terminate()
+    def execute_command(self, command, cwd, data=None, env=None, interactive=False):
+        proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace", env=env)
+        self.proc = proc
+        if self.cancel.is_set(): proc.terminate()
+        with self.input_lock:
+            try:
+                if data:
+                    proc.stdin.write(data if data.endswith("\n") else data + "\n")
+                    proc.stdin.flush()
+                if interactive:
+                    self.input_proc = proc
+                    self.events.put(("input_ready", ""))
+                else:
+                    proc.stdin.close()
+            except (BrokenPipeError, OSError, ValueError): pass
+        # Read available output without waiting for a newline, so prompts appear immediately.
+        decoder = codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors="replace")
         try:
-            if data: self.proc.stdin.write(data)
-            self.proc.stdin.close()
-        except (BrokenPipeError, OSError): pass
-        for line in self.proc.stdout: self.events.put(("log", line))
-        self.proc.stdout.close()
-        code = self.proc.wait()
+            while True:
+                chunk = proc.stdout.buffer.read1(4096)
+                if not chunk: break
+                text = decoder.decode(chunk)
+                if text: self.events.put(("log", text))
+            tail = decoder.decode(b"", final=True)
+            if tail: self.events.put(("log", tail))
+        finally:
+            proc.stdout.close()
+            with self.input_lock:
+                if self.input_proc is proc: self.input_proc = None
+                try: proc.stdin.close()
+                except (BrokenPipeError, OSError): pass
+            if interactive: self.events.put(("input_closed", ""))
+        code = proc.wait()
         self.proc = None
         if code: self.events.put(("log", "\nExited with code " + str(code) + "\n"))
         return code == 0 and not self.cancel.is_set()
+
+    def send_console_line(self):
+        line = self.console_line.get()
+        with self.input_lock:
+            proc = self.input_proc
+            if not proc or proc.poll() is not None: return
+            try:
+                proc.stdin.write(line + "\n")
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                self.status.configure(text="Program input closed")
+                return
+        self.console_line.set("")
+        self.log("> " + line + "\n")
+        self.console_entry.focus_set()
+
+    def end_console_input(self):
+        with self.input_lock:
+            if self.input_proc:
+                try: self.input_proc.stdin.close()
+                except (BrokenPipeError, OSError, ValueError): pass
+                self.input_proc = None
+        self.console_input_state(False)
+
+    def console_input_state(self, ready):
+        self.console_entry.configure(state="normal" if ready else "disabled")
+        self.send_button.configure(state="normal" if ready else "disabled")
+        self.eof_button.configure(state="normal" if ready else "disabled")
     def stop(self):
         self.cancel.set()
         p = self.proc
@@ -1498,15 +1832,25 @@ class Editor(VisualWorkspace, tk.Tk):
             while True:
                 kind, data = self.events.get_nowait()
                 if kind == "log": self.log(data)
-                else:
+                elif kind == "input_ready":
+                    self.console_input_state(True)
+                    self.status.configure(text="Running · enter input at >" if self.console_wants_input else "Running")
+                    if self.console_wants_input:
+                        self.console_entry.focus_set()
+                elif kind == "input_closed":
+                    self.console_input_state(False)
+                elif kind == "done":
+                    self.console_input_state(False)
                     self.busy = False
                     self.runbtn.configure(state="normal")
+                    self.buildbtn.configure(state="normal")
                     self.status.configure(text="Ready")
         except queue.Empty: pass
         self.after(100, self.poll)
     def close(self):
         if not self.discard_ok(): return
         self.stop()
+        if self.preview_renderer: self.preview_renderer.close()
         self.destroy()
         try: self.temp.cleanup()
         except OSError: pass

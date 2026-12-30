@@ -11,7 +11,7 @@ import zipfile
 
 from blockcpp import (make_block, generate, generate_workspaces, sample, configured, event_sample,
                       graphics_sample, uses_raylib, scheduler_sample, audio_sample,
-                      line_buffered_command, cmake_runtime_paths)
+                      line_buffered_command, cmake_configure_command, cmake_runtime_paths)
 from project_support import (project_name, workspace_name, workspace_dependencies, workspace_cycles,
                              asset_name, cmake_text, write_project, VULKAN_PROBE)
 from object_model import block_available
@@ -91,7 +91,7 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("#include <raylib.h>", source)
         self.assertIn("blockcppButton(", source)
         self.assertIn("CloseWindow();", source)
-        self.assertIn("find_package(raylib REQUIRED)", cmake_text({}, raylib=True))
+        self.assertIn("find_package(raylib CONFIG REQUIRED)", cmake_text({}, raylib=True))
         self.assertIn("blockcppTone", generate(audio_sample()))
         audio = generate([
             configured("sound_volume", name="effect", volume="0.4f"),
@@ -291,6 +291,13 @@ class GeneratorTests(unittest.TestCase):
             (prefix / "bin").mkdir()
             self.assertEqual(cmake_runtime_paths(str(prefix)),
                              [str(prefix / "debug" / "bin"), str(prefix / "bin")])
+
+    def test_cmake_configure_command_passes_package_prefix(self):
+        command = cmake_configure_command(
+            "cmake", "source", "build", "Debug", r"C:\raylib;C:\other")
+        self.assertEqual(command, [
+            "cmake", "-S", "source", "-B", "build", "-DCMAKE_BUILD_TYPE=Debug",
+            r"-DCMAKE_PREFIX_PATH=C:\raylib;C:\other"])
 
     def test_scratch_random_and_join_reporters(self):
         self.assertEqual(cpp_expression(reporter("op_random")), "sc::random(1, 10)")

@@ -156,7 +156,7 @@ def cmake_text(files, vulkan=False, extra="", raylib=False, events=False):
             lines += ["add_custom_target(blockcpp_shaders ALL DEPENDS " + " ".join(outputs) + ")",
                       "add_dependencies(blockcpp_app blockcpp_shaders)"]
     if raylib:
-        lines += ["find_package(raylib REQUIRED)", "target_link_libraries(blockcpp_app PRIVATE raylib)"]
+        lines += ["find_package(raylib CONFIG REQUIRED)", "target_link_libraries(blockcpp_app PRIVATE raylib)"]
     if events:
         lines += ["find_package(Threads REQUIRED)", "target_link_libraries(blockcpp_app PRIVATE Threads::Threads)"]
     if extra.strip():

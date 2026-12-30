@@ -44,6 +44,14 @@ def line_buffered_command(command):
     return command
 
 
+def cmake_configure_command(cmake, source, build, build_type, prefix_path=""):
+    command = [cmake, "-S", str(source), "-B", str(build),
+               "-DCMAKE_BUILD_TYPE=" + build_type]
+    if prefix_path:
+        command.append("-DCMAKE_PREFIX_PATH=" + prefix_path)
+    return command
+
+
 def cmake_runtime_paths(prefixes):
     directories = []
     for prefix in prefixes.split(os.pathsep):
@@ -1755,15 +1763,16 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         except (OSError, ValueError) as e:
             self.log(str(e) + "\n")
             return
-        commands = [line_buffered_command(command) for command in (
-            [cmake, "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Debug"],
-            [cmake, "--build", str(build), "--config", "Debug"],
-        )]
-        workdir = str(Path(self.path).resolve().parent) if self.path else os.getcwd()
         run_env = os.environ.copy()
         runtime_paths = cmake_runtime_paths(run_env.get("CMAKE_PREFIX_PATH", ""))
         if runtime_paths:
             run_env["PATH"] = os.pathsep.join(runtime_paths + [run_env.get("PATH", "")])
+        commands = [
+            line_buffered_command(cmake_configure_command(
+                cmake, src, build, "Debug", run_env.get("CMAKE_PREFIX_PATH", ""))),
+            line_buffered_command([cmake, "--build", str(build), "--config", "Debug"]),
+        ]
+        workdir = str(Path(self.path).resolve().parent) if self.path else os.getcwd()
         run_env["BLOCKCPP_ASSET_DIR"] = str(src)
         run_env["BLOCKCPP_SHADER_DIR"] = str(build / "shaders")
         run_env["CSCRATCH_FRAME_PATH"] = str(self.frame_path)
@@ -1780,7 +1789,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
                     stage = "Configuring with CMake…" if index == 0 else "Compiling project…"
                     self.events.put(("status", stage))
                     self.events.put(("log", " ".join(command) + "\n"))
-                    if not self.execute_command(command, root, diagnose=True): return
+                    if not self.execute_command(command, root, env=run_env, diagnose=True): return
                 if not run_after:
                     self.events.put(("log", "Build succeeded.\n"))
                     return

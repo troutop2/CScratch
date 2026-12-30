@@ -13,6 +13,9 @@ if __name__ == "__main__":
         local_python = next((p for p in candidates if p.is_file()), None)
         if local_python:
             os.execv(str(local_python), [str(local_python), str(root/"cscratch.py"), *sys.argv[1:]])
+    if os.name == "nt" and not os.environ.get("CMAKE_PREFIX_PATH"):
+        from dependency_resolver import refresh_windows_environment
+        refresh_windows_environment()
 
 from project_hub import launch_home
 import blockcpp

@@ -377,11 +377,22 @@ def install(app):
 
     old_emit, old_ray, old_generate = app.emit, app.uses_raylib, app.generate
     old_translation_unit, old_label = app.generate_translation_unit, app.label
+    old_generate_workspaces = getattr(app, "generate_workspaces", None)
 
     def emit(nodes, depth=1):
         lines, pad = [], "    " * depth
         for b in nodes:
             if b["kind"] not in LOOPS:
+                if b["kind"] == "forever" and uses_frame_runtime([b]):
+                    import hashlib
+                    name = "scratch_forever_" + hashlib.sha256(repr(b).encode()).hexdigest()[:12]
+                    lines.append(pad + "blockcpp::timer(" + app.cpp_string(name)
+                                 + ", 60, [=]() mutable {")
+                    lines.extend(emit(b["body"], depth + 1))
+                    tick = "sc::step();" if is_scratch([b]) else "csframe::present();"
+                    lines.append(pad + "    " + tick)
+                    lines.append(pad + "});")
+                    continue
                 generated = old_emit([b], depth)
                 if (b["kind"] in ("forever", "while", "for", "range")
                         and is_scratch([b]) and generated):
@@ -390,6 +401,16 @@ def install(app):
                     lines.append(generated[-1])
                 else:
                     lines += generated
+                continue
+            if b["kind"] == "sc_forever":
+                import hashlib
+                name = "scratch_forever_" + hashlib.sha256(repr(b).encode()).hexdigest()[:12]
+                lines.append(pad + "blockcpp::timer(" + app.cpp_string(name)
+                             + ", 60, [=]() mutable {")
+                lines.extend(emit(b["body"], depth + 1))
+                tick = "sc::step();" if is_scratch(b["body"]) else "csframe::present();"
+                lines.append(pad + "    " + tick)
+                lines.append(pad + "});")
                 continue
             head = LOOPS[b["kind"]][2].format_map(b["fields"])
             lines.append(pad + head + " {")
@@ -410,6 +431,13 @@ def install(app):
                    or any("sc::" in v or needs_runtime(v) for v in b["fields"].values())
                    or is_scratch(b.get("body", [])) or is_scratch(b.get("otherwise", []))
                    for b in nodes)
+
+    def uses_frame_runtime(nodes):
+        return is_scratch(nodes) or any(
+            b["kind"] in ("scene_property", "scene_loop", "scene_wait_until")
+            or uses_frame_runtime(b.get("body", []))
+            or uses_frame_runtime(b.get("otherwise", []))
+            for b in nodes)
 
     def generate(nodes, main_signature="int main()"):
         code = old_generate(nodes, main_signature)
@@ -435,6 +463,29 @@ def install(app):
         lines[index:index] = [RUNTIME, ""]
         return "\n".join(lines)
 
+    def generate_workspaces(workspaces, main_signature="int main()", scene_objects=None,
+                            resolution=(960, 720)):
+        main, generated, cycles = old_generate_workspaces(
+            workspaces, main_signature, scene_objects, resolution)
+        sprites = {obj.get("script"): obj for obj in scene_objects or []
+                   if obj.get("kind") == "sprite" and obj.get("asset") and obj.get("script")}
+        for filename, source in generated.items():
+            blocks = workspaces.get(filename, {}).get("blocks", [])
+            if is_scratch(blocks):
+                source = source.replace("csinput::key(", "sc::keyDown(")
+                sprite = sprites.get(filename)
+                if sprite:
+                    import hashlib
+                    registrar = "cscratch_register_" + hashlib.sha256(
+                        filename.encode()).hexdigest()[:16]
+                    marker = "void " + registrar + "() {"
+                    if marker in source:
+                        source = source.replace(
+                            marker, marker + "\n    sc::loadCostume("
+                            + app.cpp_string(sprite["asset"]) + ");", 1)
+                generated[filename] = source
+        return main, generated, cycles
+
     def label(b):
         if b["kind"] not in BLOCKS and b["kind"] not in LOOPS:
             return old_label(b)
@@ -443,6 +494,8 @@ def install(app):
 
     app.emit, app.generate, app.generate_translation_unit, app.label = (
         emit, generate, generate_translation_unit, label)
+    if old_generate_workspaces is not None:
+        app.generate_workspaces = generate_workspaces
     app.uses_raylib = lambda nodes: old_ray(nodes) or is_scratch(nodes)
     app.Editor.block_label = staticmethod(label)
     style_editor(app)

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
+import blockcpp
 from blockcpp import (make_block, generate, generate_workspaces, sample, configured, event_sample,
                       graphics_sample, uses_raylib, scheduler_sample, audio_sample,
                       line_buffered_command, cmake_configure_command, cmake_runtime_paths)
@@ -235,6 +237,29 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn('sc::keyDown("w")', translation_unit)
         self.assertNotIn("csinput::key", translation_unit)
 
+    def test_workspace_registrar_uses_raylib_keyboard_input(self):
+        class DummyEditor:
+            def build_ui(self): pass
+            def block_parts(self, block): return []
+
+        filename = "objects/player.cpp"
+        registrar = "cscratch_register_" + hashlib.sha256(filename.encode()).hexdigest()[:16]
+        app = SimpleNamespace(
+            COLORS={}, RAY_BLOCKS={}, SPECS={}, Editor=DummyEditor, emit=lambda nodes, depth=1: [],
+            generate=lambda nodes: "", generate_translation_unit=lambda *args: "",
+            generate_workspaces=lambda workspaces, *args, **kwargs:
+                ("", {filename: 'void ' + registrar + '() { if (csinput::key("w")) {} }'}, []),
+            label=lambda block: block["kind"], uses_raylib=lambda nodes: False,
+            cpp_string=lambda value: json.dumps(value))
+        scratch_features.install(app)
+        workspaces = {filename: {"blocks": [
+            {"kind": "sc_goto", "fields": {"x": "0", "y": "0"}}]}}
+        sprites = [{"kind": "sprite", "script": filename, "asset": "assets/player.png"}]
+        _, generated, _ = app.generate_workspaces(workspaces, scene_objects=sprites)
+        self.assertIn('sc::keyDown("w")', generated[filename])
+        self.assertNotIn("csinput::key", generated[filename])
+        self.assertIn('sc::loadCostume("assets/player.png");', generated[filename])
+
     def test_builtin_forever_yields_to_scratch_renderer(self):
         class DummyEditor:
             def build_ui(self): pass
@@ -254,11 +279,54 @@ class GeneratorTests(unittest.TestCase):
         app = SimpleNamespace(
             COLORS={}, RAY_BLOCKS={}, SPECS={}, Editor=DummyEditor, emit=emit,
             generate=lambda nodes: "", generate_translation_unit=lambda *args: "",
-            label=lambda block: block["kind"], uses_raylib=lambda nodes: False)
+            label=lambda block: block["kind"], uses_raylib=lambda nodes: False,
+            cpp_string=blockcpp.cpp_string)
         scratch_features.install(app)
         loop = {"kind": "forever", "fields": {},
                 "body": [{"kind": "sc_move", "fields": {"steps": "1"}}]}
-        self.assertEqual(app.emit([loop])[-2], "        sc::step();")
+        generated = app.emit([loop])
+        self.assertIn('blockcpp::timer("scratch_forever_', generated[0])
+        self.assertIn(", 60, [=]() mutable {", generated[0])
+        self.assertEqual(generated[-2], "        sc::step();")
+
+    def test_project_main_starts_object_and_schedules_forever_ticks(self):
+        class DummyEditor:
+            def build_ui(self): pass
+            def block_parts(self, block): return []
+
+        app = SimpleNamespace(
+            COLORS={}, RAY_BLOCKS={}, SPECS={}, Editor=DummyEditor,
+            emit=blockcpp.emit, generate=blockcpp.generate,
+            generate_translation_unit=blockcpp.generate_translation_unit,
+            generate_workspaces=blockcpp.generate_workspaces,
+            label=blockcpp.label, uses_raylib=blockcpp.uses_raylib,
+            cpp_string=blockcpp.cpp_string)
+        scratch_features.install(app)
+        started = configured("started")
+        forever = configured("forever")
+        forever["body"] = [{"kind": "sc_move", "fields": {"steps": "1"}, "body": []}]
+        started["body"] = [forever]
+        filename = "objects/melonport.cpp"
+        project = {
+            "main.cpp": {"type": "main", "blocks": []},
+            filename: {"type": "source", "blocks": [started]},
+        }
+        objects = [{"kind": "sprite", "name": "melonport", "asset": "assets/melonport.png",
+                    "script": filename}]
+
+        with patch.object(blockcpp, "emit", app.emit), \
+                patch.object(blockcpp, "generate", app.generate), \
+                patch.object(blockcpp, "generate_translation_unit", app.generate_translation_unit):
+            main, generated, cycles = app.generate_workspaces(project, scene_objects=objects)
+
+        registrar = "cscratch_register_" + hashlib.sha256(filename.encode()).hexdigest()[:16]
+        self.assertEqual(cycles, [])
+        self.assertLess(main.index(registrar + "();"), main.index("blockcpp::run();"))
+        self.assertIn("int main()", main)
+        self.assertIn("blockcpp::timer(", generated[filename])
+        self.assertIn(", 60, [=]() mutable {", generated[filename])
+        self.assertIn("csframe::present();", generated[filename])
+        self.assertNotIn("while (true)", generated[filename])
 
     def test_scratch_editor_keeps_build_command_options(self):
         class DummyEditor:

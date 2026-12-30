@@ -10,7 +10,7 @@ Variable fields offer a dropdown of declarations visible at that block. Expressi
 
 In game projects, click the preview to give it keyboard focus. Sensing blocks read keys, mouse buttons and coordinates, object touching, distance and elapsed time. Touching currently uses axis-aligned bounds. Object sensing uses the script's owning object. The standalone player supports the same preview input.
 
-**Wait seconds**, **Wait until**, and **Forever** execute synchronously in C++. They block the event dispatcher while running. Prefer tick or timer hats for responsive projects with multiple event handlers.
+**Wait seconds**, **Wait until**, and ordinary C++ loops execute synchronously and can block the event dispatcher. Scratch **Forever** runs its body as a 60 Hz timer callback. Prefer tick or timer hats for other responsive event handlers.
 
 A Scratch-style, block-based C++ desktop IDE for Windows and Linux.
 
@@ -72,7 +72,7 @@ Running a project executes it with your user privileges. Run code you trust.
 
 ## Events and application blocks
 
-The Events palette provides multiple start and end hats, a default 60 Hz tick, named timers, signal receivers, sending signals, timer enable/disable, and stopping the loop. Click a hat and add blocks to its body, or drag blocks onto it.
+The Events palette provides multiple start and end hats, a default 60 Hz tick, named timers, signal receivers, sending signals, timer enable/disable, stopping the loop, and **Include script**. Add Include script blocks to `main.cpp` to choose source workspaces to start alongside main; without them, all event-enabled source workspaces start by default. Included scripts register their handlers before the event loop begins. Callbacks run on the same event-loop thread, not separate OS threads.
 
 Ordinary top-level statements initialize state first. The generated program then registers all timer and signal handlers, runs start hats in workspace order, and enters the event loop. End hats run after the loop exits. Put shared state in top-level declarations or globals so handlers can access it. Timer callbacks and signal handlers run on the event-loop thread. Signals are queued in order and can also be sent from C++ worker threads with `blockcpp::send`. A loop with no enabled timers or pending messages exits. Use an enabled timer to keep it alive while waiting for external producers.
 

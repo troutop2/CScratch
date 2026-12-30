@@ -22,6 +22,7 @@ from visual_workspace import (CAP_BLOCKS, VisualWorkspace, outline, round_polygo
                               segments, wobble_coordinates)
 from build_diagnostics import explain_build_failure
 from sensing_blocks import cpp_expression, encode, reporter
+from editor_choices import field_choices
 from font_support import FONT_FAMILY
 import scratch_features
 import addon_manager
@@ -307,10 +308,15 @@ class GeneratorTests(unittest.TestCase):
         forever["body"] = [{"kind": "sc_move", "fields": {"steps": "1"}, "body": []}]
         started["body"] = [forever]
         filename = "objects/melonport.cpp"
+        ignored_filename = "objects/ignored.cpp"
         project = {
-            "main.cpp": {"type": "main", "blocks": []},
+            "main.cpp": {"type": "main", "blocks": [
+                configured("include_script", script=filename)]},
             filename: {"type": "source", "blocks": [started]},
+            ignored_filename: {"type": "source", "blocks": [configured("started")]},
         }
+        project[ignored_filename]["blocks"][0]["body"] = [
+            configured("print", value='"not included"')]
         objects = [{"kind": "sprite", "name": "melonport", "asset": "assets/melonport.png",
                     "script": filename}]
 
@@ -320,13 +326,27 @@ class GeneratorTests(unittest.TestCase):
             main, generated, cycles = app.generate_workspaces(project, scene_objects=objects)
 
         registrar = "cscratch_register_" + hashlib.sha256(filename.encode()).hexdigest()[:16]
+        ignored_registrar = "cscratch_register_" + hashlib.sha256(
+            ignored_filename.encode()).hexdigest()[:16]
         self.assertEqual(cycles, [])
         self.assertLess(main.index(registrar + "();"), main.index("blockcpp::run();"))
+        self.assertNotIn(ignored_registrar + "();", main)
         self.assertIn("int main()", main)
         self.assertIn("blockcpp::timer(", generated[filename])
         self.assertIn(", 60, [=]() mutable {", generated[filename])
         self.assertIn("csframe::present();", generated[filename])
         self.assertNotIn("while (true)", generated[filename])
+        self.assertEqual(field_choices(
+            "include_script", "script", [], {}, workspaces=project),
+            (filename, ignored_filename))
+
+    def test_include_script_requires_a_startable_source_workspace(self):
+        project = {
+            "main.cpp": {"type": "main", "blocks": [
+                configured("include_script", script="objects/missing.cpp")]},
+        }
+        with self.assertRaisesRegex(ValueError, "has no startup/event handler"):
+            generate_workspaces(project)
 
     def test_scratch_editor_keeps_build_command_options(self):
         class DummyEditor:

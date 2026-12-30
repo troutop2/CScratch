@@ -42,7 +42,11 @@ def variables_at(nodes, selected):
     return visit(nodes, root, True) or {}
 
 
-def field_choices(kind, field, nodes, block, objects=()):
+def field_choices(kind, field, nodes, block, objects=(), workspaces=None):
+    if kind == "include_script" and field == "script":
+        return tuple(name for name, workspace in (workspaces or {}).items()
+                     if name != "main.cpp" and not name.lower().endswith((".h", ".hpp"))
+                     and workspace.get("type", "source") == "source")
     if kind in ("declare", "constant", "member", "unpack", "function", "method_decl", "method_impl") and field == "type":
         return TYPES
     if field in VARIABLE_FIELDS.get(kind, ()):

@@ -70,6 +70,7 @@ SPECS = {
     "tick": ("Every tick (60/s)", "Events", {}, True),
     "timer": ("Named timer", "Events", {"name": "update", "rate": "10"}, True),
     "receiver": ("When signal received", "Events", {"name": "message", "payload": "payload"}, True),
+    "include_script": ("Include script", "Events", {"script": "objects/melonport.cpp"}, False),
     "send": ("Send signal", "Events", {"name": "message", "value": "42"}, False),
     "timer_enable": ("Set timer enabled", "Events", {"name": "update", "enabled": "true"}, False),
     "stop_events": ("Stop event loop", "Events", {}, False),
@@ -672,7 +673,7 @@ def generate_workspaces(workspaces, main_signature="int main()", scene_objects=N
     main_source = append_project_includes(
         generate(main_blocks, main_signature), dependencies["main.cpp"], main_blocks)
     generated = {}
-    registrars = []
+    registrars = {}
     for filename, workspace in workspaces.items():
         if filename == "main.cpp":
             continue
@@ -690,14 +691,25 @@ def generate_workspaces(workspaces, main_signature="int main()", scene_objects=N
                     ["static " + line.strip() for line in emit(declarations, 0)]
                     + ["void " + registrar + "() {"]
                     + emit(setup) + event_registrations(blocks) + ["}", ""])
-                registrars.append(registrar)
+                registrars[filename] = registrar
         workspace["dependencies"] = dependencies[filename]
-    if registrars:
+    include_scripts = list(dict.fromkeys(
+        block["fields"].get("script", "").strip()
+        for block in flatten_nodes(workspaces["main.cpp"]["blocks"])
+        if block["kind"] == "include_script"))
+    if include_scripts:
+        missing = [name for name in include_scripts if name not in registrars]
+        if missing:
+            raise ValueError("Included script has no startup/event handler: " + ", ".join(missing))
+        selected_registrars = [registrars[name] for name in include_scripts]
+    else:
+        selected_registrars = list(registrars.values())
+    if selected_registrars:
         marker = main_signature + " {"
         if marker not in main_source:
             raise ValueError("Cannot locate the main function for event registration.")
-        declarations = "\n".join("void " + name + "();" for name in registrars) + "\n"
-        calls = "\n".join("    " + name + "();" for name in registrars)
+        declarations = "\n".join("void " + name + "();" for name in selected_registrars) + "\n"
+        calls = "\n".join("    " + name + "();" for name in selected_registrars)
         main_source = main_source.replace(marker, declarations + marker + "\n" + calls, 1)
         if not uses_events(main_blocks):
             main_source = RUNTIME + "\n" + main_source
@@ -725,7 +737,7 @@ COLORS = {"Events": "#d99500", "Control": "#e68a00", "Variables": "#e77716",
           "Window & UI": "#368e99", "2D / 3D": "#5271c4", "Audio": "#b24bb4",
           "Vulkan": "#a44864", "Vulkan Scene": "#347ac4", "Advanced": "#596779", "Types": "#7d5ab5"}
 ROOT_ONLY = {"function", "include", "global", "prototype", "struct", "class_def", "object_def",
-             "enum_def", "constant", "alias", "method_impl"} | HATS
+             "enum_def", "constant", "alias", "method_impl", "include_script"} | HATS
 
 class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
     block_specs = SPECS
@@ -1188,7 +1200,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
             display_to_target = dict(choices)
             target_to_display = {target: title for title, target in choices}
             var = tk.StringVar(value=target_to_display.get(value, value))
-            options = field_choices(b["kind"], name, self.nodes, b, self.scene_objects)
+            options = field_choices(b["kind"], name, self.nodes, b, self.scene_objects, self.workspaces)
             if is_target:
                 entry = ttk.Combobox(row, textvariable=var, values=list(display_to_target))
             elif options or name in VARIABLE_FIELDS.get(b["kind"], ()):

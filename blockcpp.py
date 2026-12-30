@@ -1788,7 +1788,8 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
     def execute_command(self, command, cwd, data=None, env=None, interactive=False, diagnose=False):
         proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, errors="replace", env=env)
+                                text=True, errors="replace", env=env,
+                                start_new_session=os.name != "nt")
         self.proc = proc
         if self.cancel.is_set(): proc.terminate()
         with self.input_lock:

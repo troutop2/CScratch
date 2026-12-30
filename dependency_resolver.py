@@ -182,11 +182,14 @@ def refresh_windows_environment():
                     os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + value
                 except FileNotFoundError:
                     pass
-                try:
-                    value, _ = winreg.QueryValueEx(environment, "VULKAN_SDK")
-                    os.environ["VULKAN_SDK"] = os.path.expandvars(value)
-                except FileNotFoundError:
-                    pass
+                for name in ("VULKAN_SDK", "CMAKE_PREFIX_PATH"):
+                    try:
+                        value, kind = winreg.QueryValueEx(environment, name)
+                        if kind == winreg.REG_EXPAND_SZ:
+                            value = os.path.expandvars(value)
+                        os.environ[name] = value
+                    except FileNotFoundError:
+                        pass
         except OSError:
             continue
 

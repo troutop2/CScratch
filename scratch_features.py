@@ -475,7 +475,7 @@ def style_editor(app):
     app.Editor.build_ui = build_ui
 
 def fix_editor(app):
-    import os, signal, subprocess
+    import os, signal
     old_parts = app.Editor.block_parts
 
     def block_parts(self, b):
@@ -490,28 +490,6 @@ def fix_editor(app):
         return [(str(f[p[0]]), p[0]) if isinstance(p, tuple) and len(p) == 1 else p
                 for p in old_parts(self, b)]
 
-    # Stop must also end the compilers that CMake starts.
-    def execute_command(self, command, cwd, data=None, env=None):
-        self.proc = proc = subprocess.Popen(
-            command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, errors="replace",
-            start_new_session=os.name != "nt")
-        if self.cancel.is_set():
-            self.stop()
-        try:
-            if data: proc.stdin.write(data)
-            proc.stdin.close()
-        except OSError:
-            pass
-        for line in proc.stdout:
-            self.events.put(("log", line))
-        proc.stdout.close()
-        code = proc.wait()
-        self.proc = None
-        if code:
-            self.events.put(("log", "\nExited with code " + str(code) + "\n"))
-        return code == 0 and not self.cancel.is_set()
-
     def stop(self):
         self.cancel.set()
         p = self.proc
@@ -525,4 +503,4 @@ def fix_editor(app):
                 pass
 
     app.Editor.block_parts = block_parts
-    app.Editor.execute_command, app.Editor.stop = execute_command, stop
+    app.Editor.stop = stop

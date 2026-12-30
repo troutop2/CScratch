@@ -226,6 +226,18 @@ class GeneratorTests(unittest.TestCase):
         node = {"kind": "print", "fields": {"value": encode(reporter("op_random"))}}
         self.assertIn("namespace sc", app.generate([node]))
 
+    def test_scratch_editor_keeps_build_command_options(self):
+        class DummyEditor:
+            def block_parts(self, block): return []
+            def execute_command(self, command, cwd, data=None, env=None,
+                                interactive=False, diagnose=False):
+                return interactive, diagnose
+
+        app = SimpleNamespace(Editor=DummyEditor, SPECS={})
+        scratch_features.fix_editor(app)
+        self.assertEqual(app.Editor().execute_command([], ".", interactive=True, diagnose=True),
+                         (True, True))
+
     def test_bundled_pixel_purl_font(self):
         self.assertEqual(FONT_FAMILY, "PixelPurl")
         self.assertTrue(FONT_PATH.is_file())

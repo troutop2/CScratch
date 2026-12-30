@@ -14,8 +14,7 @@ In game projects, click the preview to give it keyboard focus. Sensing blocks re
 
 A Scratch-style, block-based C++ desktop IDE for Windows and Linux.
 
-Maintainers: see the [architecture overview](docs/ARCHITECTURE.md) and
-[beginner's guide to maintaining and extending CScratch](docs/ADDING_FEATURES.md).
+Maintainers: see the [HTML documentation](index.html#maintainers).
 
 ## Start
 

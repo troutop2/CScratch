@@ -5,7 +5,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from preview_scene import PROJECT_TYPES
-from ui_theme import apply_theme
+from ui_theme import apply_theme, FONT_FAMILY
 
 
 def registry_path():
@@ -59,11 +59,11 @@ class Home(tk.Tk):
             self.iconphoto(True, self.icon)
             tk.Label(bar, image=self.icon, bg="#147bc1").pack(side="left", padx=(0, 8))
         except tk.TclError: pass
-        tk.Label(bar, text="CScratch", font=("Arial", 20, "bold"), fg="white", bg="#147bc1").pack(side="left")
+        tk.Label(bar, text="CScratch", font=(FONT_FAMILY, 22, "bold"), fg="white", bg="#147bc1").pack(side="left")
         body = ttk.Frame(self, padding=22)
         body.pack(fill="both", expand=True)
         top = ttk.Frame(body); top.pack(fill="x", pady=(0, 5))
-        ttk.Label(top, text="Your projects", font=("Arial", 20, "bold")).pack(side="left")
+        ttk.Label(top, text="Your projects", font=(FONT_FAMILY, 22, "bold")).pack(side="left")
         ttk.Button(top, text="＋ New project", command=self.new, style="Accent.TButton").pack(side="right", padx=4)
         ttk.Button(top, text="Open project", command=self.open_file).pack(side="right", padx=4)
         ttk.Label(body, text="Open a recent project or create a new workspace.",

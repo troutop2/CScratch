@@ -1,4 +1,4 @@
-"""Register the bundled UI font privately for the current process."""
+"""UI font selection and optional bundled font registration."""
 import ctypes
 import ctypes.util
 import sys
@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 FONT_PATH = Path(__file__).with_name("assets") / "PixelPurl.ttf"
-FONT_FAMILY = "PixelPurl"
+FONT_FAMILY = "Comic Sans MS"
 
 
 def register_bundled_font():

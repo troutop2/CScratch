@@ -12,6 +12,7 @@ from preview_scene import PROJECT_TYPES, IMAGE_EXT, MODEL_EXT, LIB_EXT, make_ent
 from project_support import asset_name, project_name
 from scene_targets import rename_targets
 from project_lifecycle import remove_entity
+from font_support import FONT_FAMILY
 
 
 class ProjectPanels:
@@ -47,7 +48,7 @@ class ProjectPanels:
         dock = self.project_dock = ttk.Frame(self.panes, padding=6, width=340)
         self.panes.add(dock, weight=1)
         bar = ttk.Frame(dock); bar.pack(fill="x")
-        ttk.Label(bar, text="Project preview", font=("Arial", 12, "bold")).pack(side="left")
+        ttk.Label(bar, text="Project preview", font=(FONT_FAMILY, 14, "bold")).pack(side="left")
         controls = ttk.Frame(dock); controls.pack(fill="x", pady=3)
         for title, command in (("Build", lambda: self.run(False)), ("Build & Run", self.run),
                                ("Stop", self.stop), ("Fullscreen", self.preview_fullscreen)):
@@ -61,7 +62,7 @@ class ProjectPanels:
         self.preview_canvas.bind("<ButtonRelease-1>", lambda e: setattr(self, "scene_drag", None))
         ttk.Separator(dock).pack(fill="x", pady=4)
         header = ttk.Frame(dock); header.pack(fill="x")
-        ttk.Label(header, text="Project objects", font=("Arial", 12, "bold")).pack(side="left")
+        ttk.Label(header, text="Project objects", font=(FONT_FAMILY, 14, "bold")).pack(side="left")
         footer = ttk.Frame(dock); footer.pack(fill="x")
         add = ttk.Menubutton(footer, text="＋ Import")
         menu = tk.Menu(add, tearoff=False)

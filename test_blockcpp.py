@@ -4,13 +4,14 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
 from blockcpp import (make_block, generate, generate_workspaces, sample, configured, event_sample,
                       graphics_sample, uses_raylib, scheduler_sample, audio_sample,
-                      line_buffered_command)
+                      line_buffered_command, cmake_runtime_paths)
 from project_support import (project_name, workspace_name, workspace_dependencies, workspace_cycles,
                              asset_name, cmake_text, write_project, VULKAN_PROBE)
 from object_model import block_available
@@ -19,7 +20,7 @@ from visual_workspace import (CAP_BLOCKS, VisualWorkspace, outline, round_polygo
                               segments, wobble_coordinates)
 from build_diagnostics import explain_build_failure
 from sensing_blocks import cpp_expression, encode, reporter
-from font_support import FONT_FAMILY, FONT_PATH
+from font_support import FONT_FAMILY
 import scratch_features
 import addon_manager
 from scratch_export import ScratchExportError, write_sb3
@@ -216,15 +217,48 @@ class GeneratorTests(unittest.TestCase):
             COLORS={}, RAY_BLOCKS={}, SPECS={}, Editor=DummyEditor,
             emit=lambda nodes, depth=1: [],
             generate=lambda nodes, main_signature="int main()":
-                '#include <iostream>\n\nint main() {\n    blockcpp::run();\n    return 0;\n}',
+                '#include <iostream>\n\nint main() {\n'
+                '    if (csinput::key("w")) {}\n'
+                '    blockcpp::run();\n    return 0;\n}',
             generate_translation_unit=lambda nodes, main_signature="int main()", extra_includes=():
-                "#include <iostream>\n",
+                '#include <iostream>\nvoid f() { csinput::key("w"); }\n',
             label=lambda block: block["kind"],
             uses_raylib=lambda nodes: False,
         )
         scratch_features.install(app)
         node = {"kind": "print", "fields": {"value": encode(reporter("op_random"))}}
-        self.assertIn("namespace sc", app.generate([node]))
+        generated = app.generate([node])
+        self.assertIn("namespace sc", generated)
+        self.assertIn('sc::keyDown("w")', generated)
+        self.assertNotIn("csinput::key", generated)
+        translation_unit = app.generate_translation_unit([node], None)
+        self.assertIn('sc::keyDown("w")', translation_unit)
+        self.assertNotIn("csinput::key", translation_unit)
+
+    def test_builtin_forever_yields_to_scratch_renderer(self):
+        class DummyEditor:
+            def build_ui(self): pass
+            def block_parts(self, block): return []
+
+        def emit(nodes, depth=1):
+            lines = []
+            pad = "    " * depth
+            for block in nodes:
+                if block["kind"] == "forever":
+                    lines.extend((pad + "while (true) {", *emit(block["body"], depth + 1),
+                                  pad + "}"))
+                else:
+                    lines.append(pad + "work();")
+            return lines
+
+        app = SimpleNamespace(
+            COLORS={}, RAY_BLOCKS={}, SPECS={}, Editor=DummyEditor, emit=emit,
+            generate=lambda nodes: "", generate_translation_unit=lambda *args: "",
+            label=lambda block: block["kind"], uses_raylib=lambda nodes: False)
+        scratch_features.install(app)
+        loop = {"kind": "forever", "fields": {},
+                "body": [{"kind": "sc_move", "fields": {"steps": "1"}}]}
+        self.assertEqual(app.emit([loop])[-2], "        sc::step();")
 
     def test_scratch_editor_keeps_build_command_options(self):
         class DummyEditor:
@@ -238,9 +272,8 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(app.Editor().execute_command([], ".", interactive=True, diagnose=True),
                          (True, True))
 
-    def test_bundled_pixel_purl_font(self):
-        self.assertEqual(FONT_FAMILY, "PixelPurl")
-        self.assertTrue(FONT_PATH.is_file())
+    def test_comic_sans_ui_font(self):
+        self.assertEqual(FONT_FAMILY, "Comic Sans MS")
 
     def test_cmake_output_is_line_buffered_when_supported(self):
         command = ["cmake", "-S", "src"]
@@ -250,6 +283,14 @@ class GeneratorTests(unittest.TestCase):
             with patch("blockcpp.shutil.which", return_value="/usr/bin/stdbuf"):
                 self.assertEqual(line_buffered_command(command),
                                  ["/usr/bin/stdbuf", "-oL", "-eL", *command])
+
+    def test_cmake_runtime_paths_include_debug_and_release_dlls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            prefix = Path(folder)
+            (prefix / "debug" / "bin").mkdir(parents=True)
+            (prefix / "bin").mkdir()
+            self.assertEqual(cmake_runtime_paths(str(prefix)),
+                             [str(prefix / "debug" / "bin"), str(prefix / "bin")])
 
     def test_scratch_random_and_join_reporters(self):
         self.assertEqual(cpp_expression(reporter("op_random")), "sc::random(1, 10)")

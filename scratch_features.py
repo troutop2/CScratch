@@ -4,6 +4,7 @@ from sensing_blocks import decode
 RUNTIME = r'''
 #include <rlgl.h>
 #include <cmath>
+#include <cctype>
 #include <cstdlib>
 #include <map>
 #include <vector>
@@ -139,6 +140,23 @@ inline double mouseX() { init(); return GetMouseX() * 480.0 / W - 240; }
 inline double mouseY() { init(); return 180 - GetMouseY() * 360.0 / H; }
 inline bool mouseDown() { init(); return IsMouseButtonDown(MOUSE_BUTTON_LEFT); }
 inline bool keyDown(int k) { init(); return IsKeyDown(k); }
+inline bool keyDown(const std::string& name) {
+    init();
+    if (name.size() == 1) {
+        unsigned char key = static_cast<unsigned char>(name[0]);
+        if (key >= 'a' && key <= 'z') key = static_cast<unsigned char>(std::toupper(key));
+        return ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'))
+            && IsKeyDown(key);
+    }
+    static const std::map<std::string, int> keys = {
+        {"space", KEY_SPACE}, {"enter", KEY_ENTER}, {"escape", KEY_ESCAPE},
+        {"left arrow", KEY_LEFT}, {"right arrow", KEY_RIGHT},
+        {"up arrow", KEY_UP}, {"down arrow", KEY_DOWN},
+        {"backspace", KEY_BACKSPACE}, {"tab", KEY_TAB},
+    };
+    auto key = keys.find(name);
+    return key != keys.end() && IsKeyDown(key->second);
+}
 inline double timer() { init(); return GetTime() - start; }
 inline void resetTimer() { init(); start = GetTime(); }
 inline double distanceToMouse() { return std::hypot(mouseX() - x, mouseY() - y); }
@@ -364,7 +382,14 @@ def install(app):
         lines, pad = [], "    " * depth
         for b in nodes:
             if b["kind"] not in LOOPS:
-                lines += old_emit([b], depth)
+                generated = old_emit([b], depth)
+                if (b["kind"] in ("forever", "while", "for", "range")
+                        and is_scratch([b]) and generated):
+                    lines.extend(generated[:-1])
+                    lines.append(pad + "    sc::step();")
+                    lines.append(generated[-1])
+                else:
+                    lines += generated
                 continue
             head = LOOPS[b["kind"]][2].format_map(b["fields"])
             lines.append(pad + head + " {")
@@ -390,6 +415,7 @@ def install(app):
         code = old_generate(nodes, main_signature)
         if not is_scratch(nodes):
             return code
+        code = code.replace("csinput::key(", "sc::keyDown(")
         at = code.index("\n\n") + 2   # just after the #include lines
         code = code[:at] + RUNTIME + "\n" + code[at:]
         code = code.replace("    blockcpp::run();",
@@ -401,6 +427,7 @@ def install(app):
         code = old_translation_unit(nodes, main_signature, extra_includes)
         if main_signature is not None or not is_scratch(nodes):
             return code
+        code = code.replace("csinput::key(", "sc::keyDown(")
         lines = code.splitlines()
         index = 0
         while index < len(lines) and lines[index].startswith("#include "):

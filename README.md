@@ -20,7 +20,8 @@ Install Python 3.10+ with Tkinter, then run `python cscratch.py` on Windows or `
 
 For automatic setup, use `CScratch.bat` on Windows or `launch.sh` on Linux. Before starting CScratch, the launcher checks for Python/Tkinter, Pillow, CMake, a C++ compiler, and Vulkan development files. If anything is missing, it asks before attempting installation. Declining cancels launch; if installation is incomplete, it offers to start without the missing optional build dependencies. Linux may require `python3-venv` to create the project-local Python environment.
 
-CScratch bundles PixelPurl for block labels and registers it for the current process on Windows and Linux.
+CScratch uses Comic Sans MS for interface and block text. C++ source and build output remain in a
+monospaced font for readability.
 
 Install GCC or Clang for simple programs. MSVC works from a Developer Command Prompt. Select a compiler in Settings if automatic detection fails. Multi-file and Vulkan projects require CMake and a configured C++ toolchain. CMake selects its toolchain from the environment.
 Vulkan projects also require the Vulkan SDK or system development files (on Debian/Ubuntu, `libvulkan-dev`). CMake checks for these before compiling. When a native build fails, the output panel adds a short helper for common syntax, include, linker, Vulkan, and raylib errors.

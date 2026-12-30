@@ -28,6 +28,7 @@ from sensing_blocks import REPORTERS, SENSING_RUNTIME, decode
 from sensing_ui import edit_reporter
 from editor_choices import field_choices, variables_at, VARIABLE_FIELDS
 from ui_theme import apply_theme, BLUE, NAVY, CANVAS
+from font_support import FONT_FAMILY
 from project_panels import ProjectPanels
 from preview_scene import PROJECT_TYPES
 from desktop_designer import DesktopDesigner, qt_ui
@@ -41,6 +42,18 @@ def line_buffered_command(command):
         if stdbuf:
             return [stdbuf, "-oL", "-eL", *command]
     return command
+
+
+def cmake_runtime_paths(prefixes):
+    directories = []
+    for prefix in prefixes.split(os.pathsep):
+        if not prefix:
+            continue
+        for relative in ("debug/bin", "bin"):
+            directory = Path(prefix) / relative
+            if directory.is_dir():
+                directories.append(str(directory))
+    return directories
 
 
 SPECS = {
@@ -791,11 +804,11 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         if self.app_icon:
             tk.Label(bar, image=self.app_icon, bg="#147bc1").pack(side="left", padx=(0, 5))
         tk.Label(bar, text="CScratch", bg="#147bc1", fg="white",
-                 font=("Arial", 17, "bold")).pack(side="left", padx=(0, 16))
+                 font=(FONT_FAMILY, 18, "bold")).pack(side="left", padx=(0, 16))
         def header_menu(title):
             button = tk.Menubutton(bar, text=title + " ▾", bg="#147bc1", fg="white",
                                    activebackground="#1067a5", activeforeground="white",
-                                   relief="flat", font=("Arial", 11, "bold"), padx=8, pady=5)
+                                   relief="flat", font=(FONT_FAMILY, 12, "bold"), padx=8, pady=5)
             menu = tk.Menu(button, tearoff=False)
             button.configure(menu=menu)
             button.pack(side="left")
@@ -823,21 +836,21 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         menu.add_command(label="Tone keyboard (raylib)", command=lambda: self.load_template(audio_sample()))
         tk.Button(bar, text="Settings", command=self.settings, bg="#147bc1", fg="white",
                   activebackground="#1067a5", activeforeground="white", relief="flat",
-                  font=("Arial", 11, "bold")).pack(side="left", padx=5)
+                  font=(FONT_FAMILY, 12, "bold")).pack(side="left", padx=5)
         tk.Button(bar, text="■ Stop", command=self.stop, bg="#a83e4a", fg="white",
                   activebackground="#89313b", activeforeground="white", padx=9, pady=5,
-                  relief="flat", font=("Arial", 10, "bold")).pack(side="right")
+                  relief="flat", font=(FONT_FAMILY, 11, "bold")).pack(side="right")
         self.runbtn = tk.Button(bar, text="▶ Build & Run", command=self.run, bg="#38a169",
                                 fg="white", relief="flat", padx=10, pady=5,
-                                font=("Arial", 11, "bold"))
+                                font=(FONT_FAMILY, 12, "bold"))
         self.runbtn.pack(side="right", padx=4)
         self.buildbtn = tk.Button(bar, text="Build", command=lambda: self.run(False), bg="#147bc1",
-                                  fg="white", relief="flat", font=("Arial", 10, "bold"))
+                                  fg="white", relief="flat", font=(FONT_FAMILY, 11, "bold"))
         self.buildbtn.pack(side="right", padx=4)
         tabs_bar = tk.Frame(self, bg="#e9eaf0", padx=8, pady=4)
         tabs_bar.pack(fill="x")
         tk.Label(tabs_bar, text="  ▣ Code  ", bg="white", fg="#146eae",
-                 font=("Arial", 11, "bold"), padx=8, pady=5).pack(side="left")
+                 font=(FONT_FAMILY, 12, "bold"), padx=8, pady=5).pack(side="left")
         ttk.Button(tabs_bar, text="Project files & assets", command=self.project_dialog).pack(side="left", padx=5)
         ttk.Button(tabs_bar, text="Project settings", command=self.project_settings).pack(side="left", padx=3)
         self.designer_button = ttk.Button(tabs_bar, text="UI designer", command=lambda: DesktopDesigner(self),
@@ -895,7 +908,7 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         self.output_panel = out = ttk.Frame(self.layout_panes, padding=(6, 4))
         heading = ttk.Frame(out)
         heading.pack(fill="x")
-        ttk.Label(heading, text="Console", font=("TkDefaultFont", 10, "bold")).pack(side="left")
+        ttk.Label(heading, text="Console", font=(FONT_FAMILY, 12, "bold")).pack(side="left")
         ttk.Button(heading, text="Clear", command=lambda: self.output.delete("1.0", "end")).pack(side="right")
         output_area = ttk.Frame(out)
         output_area.pack(fill="both", expand=True)
@@ -1748,6 +1761,9 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         )]
         workdir = str(Path(self.path).resolve().parent) if self.path else os.getcwd()
         run_env = os.environ.copy()
+        runtime_paths = cmake_runtime_paths(run_env.get("CMAKE_PREFIX_PATH", ""))
+        if runtime_paths:
+            run_env["PATH"] = os.pathsep.join(runtime_paths + [run_env.get("PATH", "")])
         run_env["BLOCKCPP_ASSET_DIR"] = str(src)
         run_env["BLOCKCPP_SHADER_DIR"] = str(build / "shaders")
         run_env["CSCRATCH_FRAME_PATH"] = str(self.frame_path)

@@ -5,11 +5,9 @@ import math
 import tkinter as tk
 from tkinter import ttk, font, simpledialog
 from sensing_blocks import REPORTERS, decode, encode, reporter, describe
-from font_support import FONT_FAMILY, register_bundled_font
+from font_support import FONT_FAMILY
 from ui_theme import BLUE, NAVY, SURFACE, MUTED, CANVAS
 
-
-register_bundled_font()
 
 CAP_BLOCKS = {"stop_events", "return", "break", "continue", "forever", "sc_forever"}
 ALT_MASK = 0x0008
@@ -81,7 +79,7 @@ class VisualWorkspace:
         self.palette_pane = palette = ttk.Frame(panes, padding=5, width=215)
         panes.add(palette, weight=0)
         self.palette_hint = tk.Label(palette, text="Block library", bg=SURFACE, fg=NAVY,
-                                     font=("Segoe UI", 12, "bold"), pady=7)
+                                     font=(FONT_FAMILY, 14, "bold"), pady=7)
         self.palette_hint.pack(fill="x")
         context_values = getattr(self, "object_context_values", ())
         if context_values:
@@ -110,7 +108,7 @@ class VisualWorkspace:
         pc.pack(fill="both", expand=True)
         scroll.configure(command=pc.yview)
         pc.configure(yscrollcommand=scroll.set)
-        palette_font = font.Font(root=self, family=FONT_FAMILY, size=9, weight="bold")
+        palette_font = font.Font(root=self, family=FONT_FAMILY, size=11, weight="bold")
         def geometry(spec, hat):
             text_width = palette_font.measure(spec[0])
             w = min(168, max(92, text_width + 22))
@@ -128,7 +126,8 @@ class VisualWorkspace:
                          available(k) and
                          ((query in spec[0].lower() or query in category.lower()) if query else category == cat)]
                 if not kinds: continue
-                pc.create_text(5, y-7, anchor="w", text=category.upper(), fill=MUTED, font=("Segoe UI", 9, "bold"))
+                pc.create_text(5, y-7, anchor="w", text=category.upper(), fill=MUTED,
+                               font=(FONT_FAMILY, 11, "bold"))
                 y += 10
                 for kind, spec in kinds:
                     hat = kind in self.hat_kinds
@@ -159,7 +158,7 @@ class VisualWorkspace:
         for category, color in self.block_colors.items():
             short = {"Window & UI": "UI", "Text & Data": "Data", "2D / 3D": "Graphics"}.get(category, category)
             button = tk.Button(rail, text="●\n" + short, fg=color, relief="flat",
-                               bg=SURFACE, font=("Segoe UI", 9, "bold"),
+                               bg=SURFACE, font=(FONT_FAMILY, 10, "bold"),
                                width=7, command=lambda cat=category: choose(cat))
             button.pack(fill="x", pady=1)
             category_buttons[category] = button
@@ -278,7 +277,7 @@ class VisualWorkspace:
 
     def part_layout(self, b):
         if not hasattr(self, "block_font"):
-            self.block_font = font.Font(root=self, family=FONT_FAMILY, size=10, weight="bold")
+            self.block_font = font.Font(root=self, family=FONT_FAMILY, size=12, weight="bold")
         result = []
         for part in self.block_parts(b):
             editable = isinstance(part, tuple)
@@ -384,9 +383,9 @@ class VisualWorkspace:
         self.draw_dots()
         if not self.nodes:
             c.create_text(36*z, 44*z, anchor="nw", text="Start a script",
-                          fill=NAVY, font=("Segoe UI", 16, "bold"))
+                          fill=NAVY, font=(FONT_FAMILY, 18, "bold"))
             c.create_text(36*z, 76*z, anchor="nw", text="Choose a category, then drag a block here.",
-                          fill=MUTED, font=("Segoe UI", 10))
+                          fill=MUTED, font=(FONT_FAMILY, 12))
         def poly(points, color, tag):
             rounded = round_polygon(points)
             return c.create_polygon(*[v*z for point in rounded for v in point], fill=color,
@@ -437,7 +436,7 @@ class VisualWorkspace:
                         self.field_boxes.append((b, key, px, cy-11, px+pw, cy+11))
                     c.create_text((px+(7 if key else 0))*z, cy*z, anchor="w", text=text,
                                   fill="#483629" if key else "white",
-                                  font=(FONT_FAMILY, max(7, int(10*z)), "bold"), tags=(tag,))
+                                  font=(FONT_FAMILY, max(8, int(12*z)), "bold"), tags=(tag,))
                     px += pw+5
                 self.block_boxes.append((b, x, y- (11 if kind in self.hat_kinds else 0), x+drawn_width,
                                          y+(head if kind in self.hat_kinds else h)))
@@ -459,7 +458,7 @@ class VisualWorkspace:
                     if "otherwise" in b:
                         oy = by+body_h+25
                         c.create_text((x+7)*z, (by+body_h+12)*z, anchor="w", text="else",
-                                      fill="white", font=("TkDefaultFont", max(7, int(9*z)), "bold"), tags=(tag,))
+                                      fill="white", font=(FONT_FAMILY, max(8, int(11*z)), "bold"), tags=(tag,))
                         render_list(b["otherwise"], x+18, oy, b, "otherwise")
                         if not b["otherwise"] or b["otherwise"][-1]["kind"] not in CAP_BLOCKS:
                             self.snap_zones.append((b["otherwise"], len(b["otherwise"]), x+18, oy+other_h, w-18, b))
@@ -748,7 +747,7 @@ class VisualWorkspace:
                                                     outline=self.shade(color))
                 text_id = preview.create_text(11, 29 if hat else 19, anchor="w",
                                               text=self.block_text(b)[:48], fill="white",
-                                              font=(FONT_FAMILY, 10, "bold"))
+                                              font=(FONT_FAMILY, 12, "bold"))
                 self.ghost_items = [(polygon_id, polygon), (text_id, [11, 29 if hat else 19])]
                 preview.pack()
                 self.ghost_offset = (12, 19)

@@ -33,6 +33,16 @@ from preview_scene import PROJECT_TYPES
 from desktop_designer import DesktopDesigner, qt_ui
 
 # Fields are editable C++ expressions or text. Bodies contain nested blocks.
+
+
+def line_buffered_command(command):
+    if os.name != "nt":
+        stdbuf = shutil.which("stdbuf")
+        if stdbuf:
+            return [stdbuf, "-oL", "-eL", *command]
+    return command
+
+
 SPECS = {
     "started": ("When program started", "Events", {}, True),
     "ended": ("When program ends", "Events", {}, True),
@@ -1732,10 +1742,10 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         except (OSError, ValueError) as e:
             self.log(str(e) + "\n")
             return
-        commands = [
+        commands = [line_buffered_command(command) for command in (
             [cmake, "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Debug"],
             [cmake, "--build", str(build), "--config", "Debug"],
-        ]
+        )]
         workdir = str(Path(self.path).resolve().parent) if self.path else os.getcwd()
         run_env = os.environ.copy()
         run_env["BLOCKCPP_ASSET_DIR"] = str(src)
@@ -1749,8 +1759,10 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
         self.status.configure(text="Building project…")
         def worker():
             try:
-                for command in commands:
+                for index, command in enumerate(commands):
                     if self.cancel.is_set(): return
+                    stage = "Configuring with CMake…" if index == 0 else "Compiling project…"
+                    self.events.put(("status", stage))
                     self.events.put(("log", " ".join(command) + "\n"))
                     if not self.execute_command(command, root, diagnose=True): return
                 if not run_after:
@@ -1865,6 +1877,8 @@ class Editor(ProjectPanels, VisualWorkspace, tk.Tk):
                         self.console_entry.focus_set()
                 elif kind == "input_closed":
                     self.console_input_state(False)
+                elif kind == "status":
+                    self.status.configure(text=data)
                 elif kind == "done":
                     self.console_input_state(False)
                     self.busy = False

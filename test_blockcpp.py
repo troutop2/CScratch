@@ -5,10 +5,12 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 import zipfile
 
 from blockcpp import (make_block, generate, generate_workspaces, sample, configured, event_sample,
-                      graphics_sample, uses_raylib, scheduler_sample, audio_sample)
+                      graphics_sample, uses_raylib, scheduler_sample, audio_sample,
+                      line_buffered_command)
 from project_support import (project_name, workspace_name, workspace_dependencies, workspace_cycles,
                              asset_name, cmake_text, write_project, VULKAN_PROBE)
 from object_model import block_available
@@ -227,6 +229,15 @@ class GeneratorTests(unittest.TestCase):
     def test_bundled_pixel_purl_font(self):
         self.assertEqual(FONT_FAMILY, "PixelPurl")
         self.assertTrue(FONT_PATH.is_file())
+
+    def test_cmake_output_is_line_buffered_when_supported(self):
+        command = ["cmake", "-S", "src"]
+        if os.name == "nt":
+            self.assertEqual(line_buffered_command(command), command)
+        else:
+            with patch("blockcpp.shutil.which", return_value="/usr/bin/stdbuf"):
+                self.assertEqual(line_buffered_command(command),
+                                 ["/usr/bin/stdbuf", "-oL", "-eL", *command])
 
     def test_scratch_random_and_join_reporters(self):
         self.assertEqual(cpp_expression(reporter("op_random")), "sc::random(1, 10)")

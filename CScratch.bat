@@ -1,30 +1,28 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "CS_PY="
-if exist ".venv\Scripts\python.exe" set "CS_PY=.venv\Scripts\python.exe"
-if not defined CS_PY if exist ".venv\bin\python.exe" set "CS_PY=.venv\bin\python.exe"
-if not defined CS_PY (
-  echo Setting up CScratch's Python environment...
-  py -3 -m venv .venv
-  if errorlevel 1 python -m venv .venv
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" dependency_resolver.py
+  if errorlevel 1 pause
+  exit /b
 )
-if not defined CS_PY if exist ".venv\Scripts\python.exe" set "CS_PY=.venv\Scripts\python.exe"
-if not defined CS_PY if exist ".venv\bin\python.exe" set "CS_PY=.venv\bin\python.exe"
-if not defined CS_PY (
-  echo Could not create the Python environment. Install Python 3 with Tkinter and try again.
-  pause
-  exit /b 1
+if exist ".venv\bin\python.exe" (
+  ".venv\bin\python.exe" dependency_resolver.py
+  if errorlevel 1 pause
+  exit /b
 )
-"%CS_PY%" -c "from PIL import Image" >nul 2>&1
-if errorlevel 1 (
-  echo Installing Pillow for CScratch...
-  "%CS_PY%" -m pip install -r requirements.txt
-  if errorlevel 1 (
-    echo Pillow could not be installed. Check your connection and try again.
-    pause
-    exit /b 1
-  )
+where py >nul 2>nul
+if not errorlevel 1 (
+  py -3 dependency_resolver.py
+  if errorlevel 1 pause
+  exit /b
 )
-"%CS_PY%" cscratch.py
-if errorlevel 1 pause
+where python >nul 2>nul
+if not errorlevel 1 (
+  python dependency_resolver.py
+  if errorlevel 1 pause
+  exit /b
+)
+echo Python 3 is required to run the dependency resolver.
+pause
+exit /b 1

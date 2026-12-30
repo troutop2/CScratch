@@ -18,12 +18,12 @@ A Scratch-style, block-based C++ desktop IDE for Windows and Linux.
 
 Install Python 3.10+ with Tkinter, then run `python cscratch.py` on Windows or `python3 cscratch.py` on Linux. Windows also has `CScratch.bat`. On Debian/Ubuntu, Tkinter is available as `python3-tk`.
 
-For automatic setup, use `CScratch.bat` on Windows or `launch.sh` on Linux. The launcher creates a project-local Python environment and installs Pillow when needed. Linux may also require the `python3-venv` package.
+For automatic setup, use `CScratch.bat` on Windows or `launch.sh` on Linux. Before starting CScratch, the launcher checks for Python/Tkinter, Pillow, CMake, a C++ compiler, and Vulkan development files. If anything is missing, it asks before attempting installation. Declining cancels launch; if installation is incomplete, it offers to start without the missing optional build dependencies. Linux may require `python3-venv` to create the project-local Python environment.
 
 CScratch bundles PixelPurl for block labels and registers it for the current process on Windows and Linux.
 
 Install GCC or Clang for simple programs. MSVC works from a Developer Command Prompt. Select a compiler in Settings if automatic detection fails. Multi-file and Vulkan projects require CMake and a configured C++ toolchain. CMake selects its toolchain from the environment.
-Vulkan projects also require the Vulkan SDK or system development files (on Debian/Ubuntu, `libvulkan-dev`). CMake checks for these before compiling; CScratch does not install system packages automatically. When a native build fails, the output panel adds a short helper for common syntax, include, linker, Vulkan, and raylib errors.
+Vulkan projects also require the Vulkan SDK or system development files (on Debian/Ubuntu, `libvulkan-dev`). CMake checks for these before compiling. When a native build fails, the output panel adds a short helper for common syntax, include, linker, Vulkan, and raylib errors.
 
 The home page lists recently opened projects. Choose **New project** to create a Terminal app, 2D game, 3D game, or Desktop app. Projects are saved as `.bcp.json` files. Install the optional image dependency with `python -m pip install -r requirements.txt`.
 

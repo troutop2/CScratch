@@ -18,11 +18,11 @@ def project_name(name):
 def asset_name(name):
     p = PurePosixPath(name)
     allowed = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".wav", ".ogg", ".mp3",
-               ".flac", ".ttf", ".otf", ".obj", ".gltf", ".glb", ".json", ".txt", ".csv", ".dat"}
+               ".flac", ".ttf", ".otf", ".obj", ".gltf", ".glb", ".svg", ".json", ".txt", ".csv", ".dat"}
     if (not name or not re.fullmatch(r"[A-Za-z0-9_./ -]+", name) or p.is_absolute()
             or any(part in ("", ".", "..") for part in name.split("/"))
             or p.suffix.lower() not in allowed):
-        raise ValueError("Use a relative asset path with a supported image, audio, font, model, or data extension.")
+        raise ValueError("Use a relative asset path with a supported image, vector, audio, font, model, or data extension.")
     return name
 
 

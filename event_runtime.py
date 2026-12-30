@@ -91,7 +91,8 @@ inline void run() {
             for (auto& t : r.timers) if (t.enabled) {
                 if (t.next <= now) {
                     callbacks.push_back(t.callback);
-                    t.next = now + t.period;
+                    auto missed = (now - t.next) / t.period;
+                    t.next += t.period * (missed + 1);
                 }
                 if (t.next < next) next = t.next;
             }

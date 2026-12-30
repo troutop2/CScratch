@@ -4,17 +4,21 @@ import tkinter as tk
 from tkinter import ttk, font, simpledialog
 
 
+CAP_BLOCKS = {"stop_events", "return", "break", "continue"}
+
+
 def segments(nodes):
     """Root scripts are consecutive nodes, with linked nodes following their head."""
     result = []
     for i, b in enumerate(nodes):
-        if not b.get("linked", False) or not result:
+        if (not b.get("linked", False) or not result
+                or result[-1][1][-1]["kind"] in CAP_BLOCKS):
             result.append([i, []])
         result[-1][1].append(b)
     return result
 
 
-def outline(x, y, w, h, hat=False):
+def outline(x, y, w, h, hat=False, bottom=True):
     r = min(7, w / 4)
     top = [(x, y+r)]
     if hat:
@@ -22,9 +26,11 @@ def outline(x, y, w, h, hat=False):
                 (x+51, y-10), (x+65, y-6), (x+78, y), (x+w-r, y)]
     else:
         top += [(x+r, y), (x+15, y), (x+19, y+4), (x+31, y+4), (x+35, y), (x+w-r, y)]
-    return top + [(x+w, y+r), (x+w, y+h-r), (x+w-r, y+h),
-                  (x+35, y+h), (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h),
-                  (x+r, y+h), (x, y+h-r)]
+    lower = [(x+w, y+r), (x+w, y+h-r), (x+w-r, y+h)]
+    if bottom:
+        lower += [(x+35, y+h), (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h)]
+    lower += [(x+r, y+h)]
+    return top + lower + [(x, y+h-r)]
 
 
 class VisualWorkspace:
@@ -70,7 +76,8 @@ class VisualWorkspace:
                 for kind, spec in kinds:
                     w = min(138, max(82, len(spec[0])*6.6+18))
                     hat = kind in self.hat_kinds
-                    points = outline(4, y+10 if hat else y, w, 29, hat)
+                    points = outline(4, y+10 if hat else y, w, 29, hat,
+                                     kind not in CAP_BLOCKS)
                     pc.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
                     pc.create_text(11, y+(25 if hat else 15), anchor="w", text=spec[0],
                                    fill="#ffffff", font=("TkDefaultFont", 9, "bold"))
@@ -161,8 +168,13 @@ class VisualWorkspace:
                     if following["kind"] in self.block_roots or "pos" in following: break
                     following["linked"] = True
                 x += 280
-        for _, stack in segments(self.nodes):
-            stack[0].setdefault("pos", [35, 45])
+        roots = segments(self.nodes)
+        next_x = max((stack[0]["pos"][0] + self.measure_block(stack[0])[0] + 80
+                      for _, stack in roots if "pos" in stack[0]), default=35)
+        for _, stack in roots:
+            if "pos" not in stack[0]:
+                stack[0]["pos"] = [next_x, 45]
+                next_x += self.measure_block(stack[0])[0] + 80
             stack[0].pop("linked", None)
 
     def block_text(self, b):
@@ -208,7 +220,7 @@ class VisualWorkspace:
         head = 42 if b["kind"] in self.hat_kinds else 34
         height = head
         if "body" in b:
-            body_h = sum(self.measure_block(v)[1]-4 for v in b["body"])
+            body_h = self.measure_sequence(b["body"])
             if b["kind"] in self.hat_kinds:
                 return max([width] + [self.measure_block(v)[0] for v in b["body"]]), head + body_h
             height += max(25, body_h) + 15
@@ -216,11 +228,15 @@ class VisualWorkspace:
             for child in b["body"]:
                 width = max(width, 18+self.measure_block(child)[0])
             if "otherwise" in b:
-                other_h = sum(self.measure_block(v)[1]-4 for v in b["otherwise"])
+                other_h = self.measure_sequence(b["otherwise"])
                 height += 25 + max(25, other_h)
                 for child in b["otherwise"]:
                     width = max(width, 18+self.measure_block(child)[0])
         return width, height
+
+    def measure_sequence(self, items):
+        return (sum(self.measure_block(b)[1]-4 for b in items)
+                + 12 * sum(b["kind"] in CAP_BLOCKS for b in items[:-1]))
 
     def draw(self, animate=False):
         if not hasattr(self, "canvas"): return
@@ -258,12 +274,13 @@ class VisualWorkspace:
                 color = self.block_colors[self.block_specs[kind][1]]
                 tag = "node" + str(id(b))
                 head = 42 if kind in self.hat_kinds else 34
+                has_next = kind not in CAP_BLOCKS
                 head_width = max(105, 20 + sum(pw+5 for _, _, pw in self.part_layout(b)))
                 drawn_width = head_width if kind in self.hat_kinds else w
                 if "body" in b and kind not in self.hat_kinds:
                     # The C shape leaves a cavity for nested blocks.
-                    body_h = max(25, sum(self.measure_block(v)[1]-4 for v in b["body"]))
-                    other_h = max(25, sum(self.measure_block(v)[1]-4 for v in b.get("otherwise", [])))
+                    body_h = max(25, self.measure_sequence(b["body"]))
+                    other_h = max(25, self.measure_sequence(b.get("otherwise", [])))
                     pts = outline(x, y, w, head, kind in self.hat_kinds)
                     pts = pts[:len(pts)-7] + [(x+w, y+head), (x+18, y+head),
                            (x+18, y+head+body_h)]
@@ -273,7 +290,9 @@ class VisualWorkspace:
                     pts += [(x+w, y+h-15), (x+w, y+h), (x+35, y+h),
                             (x+31, y+h+4), (x+19, y+h+4), (x+15, y+h), (x, y+h)]
                 else:
-                    pts = outline(x, y, drawn_width, head if kind in self.hat_kinds else h, kind in self.hat_kinds)
+                    pts = outline(x, y, drawn_width,
+                                  head if kind in self.hat_kinds else h,
+                                  kind in self.hat_kinds, has_next)
                 poly(pts, color, tag)
                 if b is self.selected:
                     c.create_rectangle(x*z-2, (y-(11 if kind in self.hat_kinds else 0))*z-2,
@@ -298,22 +317,25 @@ class VisualWorkspace:
                 if "body" in b:
                     if kind in self.hat_kinds:
                         render_list(b["body"], x, y+head-4, b, "body")
-                        self.snap_zones.append((b["body"], len(b["body"]), x, y+h, w, b))
+                        if not b["body"] or b["body"][-1]["kind"] not in CAP_BLOCKS:
+                            self.snap_zones.append((b["body"], len(b["body"]), x, y+h, w, b))
                         y += h-4
                         if parent is not None:
                             self.snap_zones.append((items, i+1, x, y, w, parent))
                         continue
                     by = y+head
                     render_list(b["body"], x+18, by, b, "body")
-                    self.snap_zones.append((b["body"], len(b["body"]), x+18, by+body_h, w-18, b))
+                    if not b["body"] or b["body"][-1]["kind"] not in CAP_BLOCKS:
+                        self.snap_zones.append((b["body"], len(b["body"]), x+18, by+body_h, w-18, b))
                     if "otherwise" in b:
                         oy = by+body_h+25
                         c.create_text((x+7)*z, (by+body_h+12)*z, anchor="w", text="else",
                                       fill="white", font=("TkDefaultFont", max(7, int(9*z)), "bold"), tags=(tag,))
                         render_list(b["otherwise"], x+18, oy, b, "otherwise")
-                        self.snap_zones.append((b["otherwise"], len(b["otherwise"]), x+18, oy+other_h, w-18, b))
-                y += h-4
-                if parent is not None:
+                        if not b["otherwise"] or b["otherwise"][-1]["kind"] not in CAP_BLOCKS:
+                            self.snap_zones.append((b["otherwise"], len(b["otherwise"]), x+18, oy+other_h, w-18, b))
+                y += h + (8 if kind in CAP_BLOCKS and i < len(items)-1 else -4)
+                if parent is not None and has_next:
                     self.snap_zones.append((items, i+1, x, y, w, parent))
             return y-start
         for _, stack in segments(self.nodes):
@@ -407,7 +429,7 @@ class VisualWorkspace:
                 distance = d
         # Snap below a root stack or a regular root block.
         for start, stack in segments(self.nodes):
-            if stack[0]["kind"] in self.hat_kinds: continue
+            if stack[0]["kind"] in self.hat_kinds or stack[-1]["kind"] in CAP_BLOCKS: continue
             sx, sy = stack[0]["pos"]
             sw = 0
             for node in stack:
@@ -430,12 +452,15 @@ class VisualWorkspace:
         old = self.locate(b)
         if not old: return None
         items, index = old[1], old[2]
+        return items, index, self.stack_end(items, index)
+
+    def stack_end(self, items, index):
         end = index + 1
-        if items is self.nodes:
-            while end < len(items) and items[end].get("linked"): end += 1
-        elif b["kind"] not in self.block_roots:
-            end = len(items)
-        return items, index, end
+        while end < len(items) and items[end-1]["kind"] not in CAP_BLOCKS:
+            if items is self.nodes and not items[end].get("linked"):
+                break
+            end += 1
+        return end
 
     def over_palette(self, x, y):
         p = self.palette_pane
@@ -498,7 +523,8 @@ class VisualWorkspace:
                 hat = b["kind"] in self.hat_kinds
                 preview = tk.Canvas(self.ghost, width=width+4, height=52 if hat else 40,
                                     bg="#f5f6f8", highlightthickness=0)
-                points = outline(2, 12 if hat else 2, width, 34, hat)
+                points = outline(2, 12 if hat else 2, width, 34, hat,
+                                 b["kind"] not in CAP_BLOCKS)
                 preview.create_polygon(*[v for p in points for v in p], fill=color, outline=self.shade(color))
                 preview.create_text(11, 29 if hat else 19, anchor="w", text=self.block_text(b)[:48],
                                     fill="white", font=("Arial", 10, "bold"))
@@ -579,11 +605,7 @@ class VisualWorkspace:
         moving = [b]
         if old:
             items, index = old[1], old[2]
-            end = index+1
-            if items is self.nodes:
-                while end < len(items) and items[end].get("linked"): end += 1
-            elif b["kind"] not in self.block_roots:
-                end = len(items)
+            end = self.stack_end(items, index)
             moving = items[index:end]
             if target and any(self.descendant(v, target[0]) for v in moving): return
             if target and target[0] is items and index <= target[1] <= end: return

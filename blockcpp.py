@@ -14,6 +14,7 @@ from project_support import project_name, asset_name, write_project, VULKAN_PROB
 from event_runtime import RUNTIME
 from visual_workspace import VisualWorkspace
 from ray_blocks import RAY_BLOCKS, BUTTON_FIELDS, BUTTON_HELPER, TEXT_HELPER, ASSET_HELPER, TONE_HELPER
+from vector_editor import VectorEditor
 
 # Fields are editable C++ expressions or text. Bodies contain nested blocks.
 SPECS = {
@@ -452,6 +453,7 @@ class Editor(VisualWorkspace, tk.Tk):
             file_menu.add_command(label=title, command=action)
         project_menu = header_menu("Project")
         project_menu.add_command(label="Project files and assets", command=self.project_dialog)
+        project_menu.add_command(label="Vector editor", command=lambda: VectorEditor(self))
         menu = header_menu("Templates")
         menu.add_command(label="Console", command=lambda: self.load_template(visual_sample()))
         menu.add_command(label="Vulkan GPU probe", command=lambda: self.template(True))

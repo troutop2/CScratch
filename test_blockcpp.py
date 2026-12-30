@@ -7,6 +7,8 @@ import unittest
 from blockcpp import (make_block, generate, sample, configured, event_sample, graphics_sample,
                       uses_raylib, scheduler_sample, audio_sample)
 from project_support import project_name, asset_name, cmake_text, write_project, VULKAN_PROBE
+from svg_support import parse_svg, svg_document
+from visual_workspace import CAP_BLOCKS, outline, segments
 import base64
 
 
@@ -20,14 +22,64 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("CloseWindow();", source)
         self.assertIn("find_package(raylib REQUIRED)", cmake_text({}, raylib=True))
         self.assertIn("blockcppTone", generate(audio_sample()))
+        audio = generate([
+            configured("sound_volume", name="effect", volume="0.4f"),
+            configured("sound_pitch", name="effect", pitch="1.2f"),
+            configured("sound_pan", name="effect", pan="0.25f"),
+            configured("sound_pause", name="effect"),
+            configured("sound_resume", name="effect"),
+            configured("music_stop", name="track"),
+            configured("music_pitch", name="track", pitch="0.8f"),
+            configured("music_pan", name="track", pan="0.75f"),
+            configured("music_loop", name="track", looping="false"),
+        ])
+        for call in ("SetSoundVolume(effect, 0.4f);", "SetSoundPitch(effect, 1.2f);",
+                     "SetSoundPan(effect, 0.25f);", "PauseSound(effect);", "ResumeSound(effect);",
+                     "StopMusicStream(track);", "SetMusicPitch(track, 0.8f);",
+                     "SetMusicPan(track, 0.75f);", "SetMusicLooping(track, false);"):
+            self.assertIn(call, audio)
 
     def test_assets(self):
         with tempfile.TemporaryDirectory() as folder:
             write_project(folder, generate([]), {}, False,
-                          assets={"audio/click.wav": base64.b64encode(b"sample").decode("ascii")})
+                          assets={"audio/click.wav": base64.b64encode(b"sample").decode("ascii"),
+                                  "graphics/shape.svg": base64.b64encode(b"<svg/>").decode("ascii")})
             with open(os.path.join(folder, "audio", "click.wav"), "rb") as f:
                 self.assertEqual(f.read(), b"sample")
+            with open(os.path.join(folder, "graphics", "shape.svg"), "rb") as f:
+                self.assertEqual(f.read(), b"<svg/>")
         with self.assertRaises(ValueError): asset_name("../bad.wav")
+
+    def test_svg_import_export(self):
+        elements = parse_svg(
+            '<svg viewBox="0 0 100 50"><g fill="#ff0000" stroke="#000000" '
+            'stroke-width="2"><rect x="10" y="5" width="30" height="20"/>'
+            '<circle cx="70" cy="25" r="10"/></g><line x1="0" y1="0" '
+            'x2="100" y2="50" stroke="blue"/></svg>')
+        self.assertEqual([shape["kind"] for shape in elements], ["rect", "ellipse", "line"])
+        self.assertEqual(elements[0]["fill"], "#ff0000")
+        self.assertEqual(elements[1]["stroke_width"], 12.8)
+        restored = parse_svg(svg_document(elements))
+        self.assertEqual([shape["kind"] for shape in restored], ["rect", "ellipse", "line"])
+        with self.assertRaisesRegex(ValueError, "transforms"):
+            parse_svg('<svg><g transform="translate(2 3)"/></svg>')
+
+    def test_block_connector_shapes(self):
+        hat = outline(0, 0, 100, 34, hat=True)
+        regular = outline(0, 0, 100, 34)
+        cap = outline(0, 0, 100, 34, bottom=False)
+        self.assertTrue(any(y < 0 for _, y in hat))
+        self.assertTrue(any(y > 34 for _, y in hat))
+        self.assertTrue(any(y > 34 for _, y in regular))
+        self.assertFalse(any(y > 34 for _, y in cap))
+        self.assertTrue({"stop_events", "return", "break", "continue"} <= CAP_BLOCKS)
+        stacks = segments([
+            {"kind": "print"},
+            {"kind": "return", "linked": True},
+            {"kind": "print", "linked": True},
+        ])
+        self.assertEqual([[block["kind"] for block in stack] for _, stack in stacks],
+                         [["print", "return"], ["print"]])
 
     @unittest.skipUnless(shutil.which("g++") or shutil.which("clang++"), "Compiler unavailable")
     def test_event_runtime(self):

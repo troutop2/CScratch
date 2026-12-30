@@ -48,11 +48,12 @@ inline void init() {
 }
 
 inline void sprite(float scale) {
-    double px = size / 100 * 0.5 * scale;   // 96px image = 48 stage units
-    float w = (float)(costume.width * px), h = (float)(costume.height * px);
+    double sx = scale == S ? S : W / 480.0, sy = scale == S ? S : H / 360.0;
+    double px = size / 100 * 0.5;   // 96px image = 48 stage units
+    float w = (float)(costume.width * px * sx), h = (float)(costume.height * px * sy);
     float flip = (style == 1 && dir < 0) ? -1.0f : 1.0f;
     DrawTexturePro(costume, {0, 0, (float)costume.width * flip, (float)costume.height},
-        {(float)((x + 240) * scale), (float)((180 - y) * scale), w, h}, {w / 2, h / 2},
+        {(float)((x + 240) * sx), (float)((180 - y) * sy), w, h}, {w / 2, h / 2},
         style == 0 ? (float)(dir - 90) : 0.0f, Fade(WHITE, (float)(1 - ghost / 100)));
 }
 
@@ -93,8 +94,8 @@ inline void frame() {
     if (visible) sprite(2);
     if (visible && !bubble.empty()) {
         int tw = MeasureText(bubble.c_str(), 24) + 28;
-        float bx = (float)clamp((x + 240) * 2 + 30, 4, W - tw - 4);
-        float by = (float)clamp((180 - y) * 2 - 100, 4, H - 50);
+        float bx = (float)clamp((x + 240) * W / 480 + 30, 4, W - tw - 4);
+        float by = (float)clamp((180 - y) * H / 360 - 100, 4, H - 50);
         DrawRectangleRounded({bx, by, (float)tw, 44}, thinking ? 1.0f : 0.35f, 8, Color{235, 238, 245, 255});
         DrawText(bubble.c_str(), (int)bx + 14, (int)by + 10, 24, DARKGRAY);
     }
@@ -122,8 +123,8 @@ inline void quit() { if (ready) CloseWindow(); std::exit(0); }
 inline void go(double nx, double ny) { init(); if (down) line(x, y, nx, ny); x = nx; y = ny; }
 inline void point(double d) { dir = std::remainder(d, 360.0); }
 inline void move(double n) { go(x + n * std::sin(dir * DEG2RAD), y + n * std::cos(dir * DEG2RAD)); }
-inline double mouseX() { init(); return GetMouseX() / 2.0 - 240; }
-inline double mouseY() { init(); return 180 - GetMouseY() / 2.0; }
+inline double mouseX() { init(); return GetMouseX() * 480.0 / W - 240; }
+inline double mouseY() { init(); return 180 - GetMouseY() * 360.0 / H; }
 inline bool mouseDown() { init(); return IsMouseButtonDown(MOUSE_BUTTON_LEFT); }
 inline bool keyDown(int k) { init(); return IsKeyDown(k); }
 inline double timer() { init(); return GetTime() - start; }
@@ -250,7 +251,7 @@ LOOPS = {
     "sc_until": ("Repeat until", {"condition": "sc::touchingEdge()"}, "while (!({condition}))"),
 }
 COLORS = {M: "#4c7df0", L: "#8b5cf6", P: "#0f9d75", N: "#2a9fc4"}
-OLD_BLUE, HEADER = "#147bc1", "#4b3f9e"
+OLD_BLUE, HEADER = "#147bc1", "#147bc1"
 
 def install(app):
     app.COLORS.update(COLORS)

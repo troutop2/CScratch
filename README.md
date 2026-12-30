@@ -1,12 +1,42 @@
 # CScratch
 
+## Variables and sensing
+
+**Build & Run** opens the unified console. Type at the **>** prompt at the bottom and press Enter to send input to the running program. **End input** sends end-of-file. The prompt is enabled once the program starts.
+
+Use **Declare variable** to create a variable before reading or printing it. The type picker accepts `std::string`, and `str` and `string` are accepted as aliases. For example, declare `name` as `std::string`, use **Read input** with `name`, then print `"Hello " + name + "!"`.
+
+Variable fields offer a dropdown of declarations visible at that block. Expression fields also offer a **Variables** menu and a **Block…** editor. Drag sensing and operator reporters into a value or condition field, or use **Block…** to nest them.
+
+In game projects, click the preview to give it keyboard focus. Sensing blocks read keys, mouse buttons and coordinates, object touching, distance and elapsed time. Touching currently uses axis-aligned bounds. Object sensing uses the script's owning object. The standalone player supports the same preview input.
+
+**Wait seconds**, **Wait until**, and **Forever** execute synchronously in C++. They block the event dispatcher while running. Prefer tick or timer hats for responsive projects with multiple event handlers.
+
 A Scratch-style, block-based C++ desktop IDE for Windows and Linux.
 
 ## Start
 
 Install Python 3.10+ with Tkinter, then run `python cscratch.py` on Windows or `python3 cscratch.py` on Linux. Windows also has `CScratch.bat`. On Debian/Ubuntu, Tkinter is available as `python3-tk`.
 
+For automatic setup, use `CScratch.bat` on Windows or `launch.sh` on Linux. The launcher creates a project-local Python environment and installs Pillow when needed. Linux may also require the `python3-venv` package.
+
 Install GCC or Clang for simple programs. MSVC works from a Developer Command Prompt. Select a compiler in Settings if automatic detection fails. Multi-file and Vulkan projects require CMake and a configured C++ toolchain. CMake selects its toolchain from the environment.
+
+The home page lists recently opened projects. Choose **New project** to create a Terminal app, 2D game, 3D game, or Desktop app. Projects are saved as `.bcp.json` files. Install the optional image dependency with `python -m pip install -r requirements.txt`.
+
+## Game projects and preview
+
+2D and 3D projects show a Vulkan preview and an object list. Use **Build** to compile, **Build & Run** to compile and start the program, **Stop** to terminate it, and **Fullscreen** to expand the preview. Project settings control the output resolution. The bottom-right **Import** menu adds images, static models, or C++ files. Select an object to open its script workspace and edit its properties. The preview also supports dragging selected objects.
+
+The Vulkan preview requires a compatible graphics driver and Vulkan loader (`vulkan-1.dll` on Windows or `libvulkan.so.1` on Linux). The editor uses an offscreen Vulkan renderer and displays the resulting image in its preview. The Vulkan Scene blocks generate C++ frame commands. Use the tick or timer events to present frames. Object position and visibility blocks address objects by name.
+
+Pillow handles PNG, JPEG, WebP and BMP sprites. PNG and basic SVG shapes also have a built-in fallback. SVG paths, transforms and gradients use resvg-py or Inkscape. To use resvg-py instead of Inkscape, install `requirements-svg.txt` with the project environment's Python. The built-in vector editor still supports a smaller set of editable shapes. OBJ, glTF and GLB support is limited to static geometry. The current 3D path projects and sorts faces on the CPU and draws colored triangles through Vulkan. Textured sprites are composited on the CPU. Materials, animation, full glTF scene transforms, and a GPU depth buffer are not implemented yet.
+
+Importing an image into a 2D project creates a sprite and an attached script. Deleting a sprite removes its exclusive script and unused imported asset from the project. Shared assets and scripts are retained. Save the project to persist deletions. The original image on disk is untouched.
+
+Exported scene projects include `cscratch_player.py` and the renderer modules. After building, run `python cscratch_player.py path/to/executable` from the export folder to display the project. The player requires Python, Tkinter and Vulkan.
+
+Terminal projects use the console output panel and support C++ headers through project files. Desktop projects also include a separate UI layout designer. It exports a Qt `.ui` file; connect that file to your C++ Qt application to run the interface.
 
 ## Editing
 

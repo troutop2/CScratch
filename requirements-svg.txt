@@ -1,0 +1,2 @@
+# Optional alternative to Inkscape for advanced SVG rendering.
+resvg-py>=0.5,<0.7

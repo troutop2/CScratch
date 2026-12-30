@@ -5,6 +5,7 @@ RUNTIME = r'''
 #include <cmath>
 #include <cstdlib>
 #include <map>
+#include <vector>
 #include <sstream>
 #include <type_traits>
 namespace sc {
@@ -18,6 +19,12 @@ inline std::string bubble, answer, prompt, typed;
 inline std::map<std::string, std::string> monitors;
 inline RenderTexture2D pen, stroke;
 inline Texture2D costume;
+inline Color backdrop = WHITE;
+inline Texture2D backdropImage{};
+inline std::vector<Texture2D> costumes;
+inline int costumeNumber = 1;
+inline double volume = 100;
+inline std::map<std::string, Sound> sounds;
 
 template <class T> std::string str(const T& v) { std::ostringstream o; o << v; return o.str(); }
 template <class A, class B> std::string join(const A& a, const B& b) { return str(a) + str(b); }
@@ -27,7 +34,7 @@ inline void init() {
     if (ready) return;
     ready = true;
     SetConfigFlags(FLAG_MSAA_4X_HINT);
-    InitWindow((int)W, (int)H, "CScratch stage");
+    if (!IsWindowReady()) InitWindow((int)W, (int)H, "CScratch stage");
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     pen = LoadRenderTexture(480 * 3, 360 * 3);
@@ -44,6 +51,7 @@ inline void init() {
     costume = LoadTextureFromImage(im);
     UnloadImage(im);
     SetTextureFilter(costume, TEXTURE_FILTER_BILINEAR);
+    costumes.push_back(costume);
     start = GetTime();
 }
 
@@ -87,7 +95,10 @@ inline void frame() {
     init();
     if (WindowShouldClose()) { CloseWindow(); std::exit(0); }
     BeginDrawing();
-    ClearBackground(WHITE);
+    ClearBackground(backdrop);
+    if (backdropImage.id)
+        DrawTexturePro(backdropImage, {0, 0, (float)backdropImage.width, (float)backdropImage.height},
+                       {0, 0, W, H}, {0, 0}, 0, WHITE);
     BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
     DrawTexturePro(pen.texture, {0, 0, 480 * S, -360 * S}, {0, 0, W, H}, {0, 0}, 0, WHITE);
     EndBlendMode();
@@ -180,7 +191,7 @@ inline void loadCostume(const std::string& path) {
     const char* root = std::getenv("BLOCKCPP_ASSET_DIR");
     std::string full = root ? std::string(root) + "/" + path : path;
     Texture2D t = LoadTexture(full.c_str());
-    if (t.id) { UnloadTexture(costume); costume = t; }
+    if (t.id) { SetTextureFilter(t, TEXTURE_FILTER_BILINEAR); costumes.push_back(t); costume = t; costumeNumber = (int)costumes.size(); }
 }
 inline void ask(const std::string& question) {
     init();
@@ -194,6 +205,70 @@ inline void ask(const std::string& question) {
     } while (!IsKeyPressed(KEY_ENTER));
     answer = typed; prompt.clear();
 }
+inline std::string asset(const std::string& path) {
+    const char* root = std::getenv("BLOCKCPP_ASSET_DIR");
+    return root ? std::string(root) + "/" + path : path;
+}
+inline bool keyPressed(int k) { init(); return IsKeyPressed(k); }
+inline bool clicked() {
+    init();
+    return visible && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)
+        && std::hypot(mouseX() - x, mouseY() - y) <= radius();
+}
+inline void setBackdrop(const std::string& path) {
+    init();
+    Texture2D t = LoadTexture(asset(path).c_str());
+    if (!t.id) return;
+    if (backdropImage.id) UnloadTexture(backdropImage);
+    backdropImage = t;
+}
+inline void backdropHex(const std::string& s) {
+    init();
+    unsigned long n = std::strtoul(s.c_str() + (!s.empty() && s[0] == '#'), nullptr, 16);
+    backdrop = Color{(unsigned char)(n >> 16), (unsigned char)(n >> 8), (unsigned char)n, 255};
+    if (backdropImage.id) UnloadTexture(backdropImage);
+    backdropImage = Texture2D{};
+}
+inline void setCostume(int n) {
+    init();
+    int count = (int)costumes.size();
+    costumeNumber = ((n - 1) % count + count) % count + 1;
+    costume = costumes[costumeNumber - 1];
+}
+inline void audio() { init(); if (!IsAudioDeviceReady()) InitAudioDevice(); }
+inline void setVolume(double v) {
+    audio(); volume = clamp(v, 0, 100);
+    SetMasterVolume((float)(volume / 100));
+}
+inline void play(const std::string& key, bool untilDone) {
+    Sound& snd = sounds[key];
+    if (!snd.frameCount) return;
+    PlaySound(snd);
+    while (untilDone && IsSoundPlaying(snd)) frame();
+}
+inline void playFile(const std::string& path, bool untilDone) {
+    audio();
+    if (!sounds.count(path)) sounds[path] = LoadSound(asset(path).c_str());
+    play(path, untilDone);
+}
+inline void note(double midi, double secs) {
+    audio();
+    secs = clamp(secs, 0, 30);
+    std::string key = "note " + str(midi) + " " + str(secs);
+    if (!sounds.count(key) && secs > 0) {
+        const int rate = 22050;
+        std::vector<short> data((size_t)(secs * rate) + 1);
+        double f = 440 * std::pow(2.0, (midi - 69) / 12);
+        for (size_t i = 0; i < data.size(); ++i) {
+            double fade = clamp((data.size() - i) / 500.0, 0, 1) * clamp(i / 200.0, 0, 1);
+            data[i] = (short)(9000 * fade * std::sin(2 * PI * f * i / rate));
+        }
+        Wave w{(unsigned)data.size(), (unsigned)rate, 16, 1, data.data()};
+        sounds[key] = LoadSoundFromWave(w);
+    }
+    play(key, true);
+}
+inline void stopSounds() { for (auto& s : sounds) StopSound(s.second); }
 }
 '''
 
@@ -216,7 +291,7 @@ add(M, "changey", "Change y by", "sc::go(sc::x, sc::y + {dy});", dy="10")
 add(M, "setx", "Set x to", "sc::go({x}, sc::y);", x="0")
 add(M, "sety", "Set y to", "sc::go(sc::x, {y});", y="0")
 add(M, "bounce", "If on edge, bounce", "sc::bounce();")
-add(M, "style", "Rotation style (0 all, 1 flip, 2 none)", "sc::init(); sc::style = {style};", style="1")
+add(M, "style", "Rotation style", "sc::init(); sc::style = {style};", style="1")
 add(L, "say", "Say", "sc::say({text});", text='"Hello!"')
 add(L, "sayfor", "Say for secs", "sc::say({text}); sc::wait({secs}); sc::say(\"\");", text='"Hello!"', secs="2")
 add(L, "think", "Think", "sc::say({text}, true);", text='"Hmm..."')
@@ -231,23 +306,43 @@ add(P, "stamp", "Stamp", "sc::stamp();")
 add(P, "down", "Pen down", "sc::penDown();")
 add(P, "up", "Pen up", "sc::init(); sc::down = false;")
 add(P, "color", "Set pen color", "sc::penHex({hex});", hex='"#4c4cff"')
-add(P, "setparam", "Set pen (0 color, 1 sat, 2 bright, 3 transp)", "sc::penParam({param}, {value}, false);", param="0", value="50")
-add(P, "changeparam", "Change pen (0 color, 1 sat, 2 bright, 3 transp)", "sc::penParam({param}, {amount}, true);", param="0", amount="10")
+add(P, "setparam", "Set pen effect", "sc::penParam({param}, {value}, false);", param="0", value="50")
+add(P, "changeparam", "Change pen effect", "sc::penParam({param}, {amount}, true);", param="0", amount="10")
 add(P, "width", "Set pen size", "sc::penSize({size});", size="1")
 add(P, "changewidth", "Change pen size by", "sc::penSize(sc::width + {amount});", amount="1")
 add(C, "wait", "Wait seconds", "sc::wait({secs});", secs="1")
 add(C, "waituntil", "Wait until", "while (!({condition})) sc::frame();", condition="sc::mouseDown()")
 add(C, "turbo", "Set turbo mode", "sc::turbo = {on};", on="true")
 add(C, "stopall", "Stop all", "sc::quit();")
-add(N, "ask", "Ask and wait (see sc::answer)", "sc::ask({question});", question='"Name?"')
+add(N, "ask", "Ask and wait", "sc::ask({question});", question='"Name?"')
 add(N, "resettimer", "Reset timer", "sc::resetTimer();")
 add(N, "watch", "Show variable", "sc::init(); sc::monitors[{name}] = sc::str({value});", name='"score"', value="score")
 add(N, "unwatch", "Hide variable", "sc::monitors.erase({name});", name='"score"')
+
+S, V = "Audio", "Variables"
+add(L, "nextcostume", "Next costume", "sc::setCostume(sc::costumeNumber + 1);")
+add(L, "setcostume", "Switch costume", "sc::setCostume({number});", number="1")
+add(L, "backdrop", "Backdrop color", "sc::backdropHex({hex});", hex='"#ffffff"')
+add(L, "backdropimage", "Backdrop image", "sc::setBackdrop({path});", path='"stage.png"')
+add(L, "cleareffects", "Clear effects", "sc::init(); sc::ghost = 0;")
+add(L, "changeghost", "Change ghost", "sc::init(); sc::ghost = sc::clamp(sc::ghost + {amount}, 0, 100);", amount="10")
+add(S, "note", "Play note", "sc::note({note}, {secs});", note="60", secs="0.5")
+add(S, "play", "Start sound", "sc::playFile({path}, false);", path='"pop.wav"')
+add(S, "playwait", "Play until done", "sc::playFile({path}, true);", path='"pop.wav"')
+add(S, "stopsounds", "Stop all sounds", "sc::stopSounds();")
+add(S, "volume", "Set volume %", "sc::setVolume({value});", value="100")
+add(S, "changevolume", "Change volume", "sc::setVolume(sc::volume + {amount});", amount="-10")
+add(V, "changeby", "Change variable", "{name} += {amount};", name="count", amount="1")
+add(V, "listclear", "Delete all of list", "{list}.clear();", list="items")
+add(V, "listinsert", "Insert in list", "if ({index} >= 0 && (size_t)({index}) <= {list}.size()) {list}.insert({list}.begin() + ({index}), {value});", list="items", index="0", value="1")
+add(V, "listreplace", "Replace list item", "if ({index} >= 0 && (size_t)({index}) < {list}.size()) {list}[{index}] = {value};", list="items", index="0", value="1")
 
 # C-shaped blocks: kind: (title, fields, C++ loop header)
 LOOPS = {
     "sc_forever": ("Forever", {}, "while (true)"),
     "sc_repeat": ("Repeat", {"times": "10"}, "for (int sc_i = 0, sc_end = {times}; sc_i < sc_end; ++sc_i)"),
+    "sc_ifkey": ("If key pressed", {"key": "KEY_SPACE"}, "if (sc::keyPressed({key}))"),
+    "sc_ifclick": ("If sprite clicked", {}, "if (sc::clicked())"),
     "sc_until": ("Repeat until", {"condition": "sc::touchingEdge()"}, "while (!({condition}))"),
 }
 COLORS = {M: "#4c7df0", L: "#8b5cf6", P: "#0f9d75", N: "#2a9fc4"}
@@ -273,7 +368,9 @@ def install(app):
             head = LOOPS[b["kind"]][2].format_map(b["fields"])
             lines.append(pad + head + " {")
             lines += emit(b["body"], depth + 1)
-            lines += [pad + "    sc::step();", pad + "}"]
+            if b["kind"] not in ("sc_ifkey", "sc_ifclick"):
+                lines.append(pad + "    sc::step();")
+            lines.append(pad + "}")
         return lines
 
     def is_scratch(nodes):
@@ -315,6 +412,7 @@ def install(app):
     app.uses_raylib = lambda nodes: old_ray(nodes) or is_scratch(nodes)
     app.Editor.block_label = staticmethod(label)
     style_editor(app)
+    fix_editor(app)
 
 def templates(app):
     def block(kind, *body, **fields):
@@ -338,7 +436,7 @@ def templates(app):
     return {"Pen spirograph": [spiro], "Mouse paint (Space clears)": [paint]}
 
 def style_editor(app):
-    old_build, old_draw = app.Editor.build_ui, app.Editor.draw
+    old_build = app.Editor.build_ui
 
     def walk(widget):
         yield widget
@@ -367,16 +465,57 @@ def style_editor(app):
                     menu.add_command(label=name, command=lambda n=nodes: self.load_template(
                         app.json.loads(app.json.dumps(n))))
 
-    def draw(self, *args, **kwargs):
-        old_draw(self, *args, **kwargs)
-        c = self.canvas
-        c.delete("grid")
-        box = c.bbox("all") or (0, 0, 0, 0)
-        right, bottom = max(box[2] + 400, 2400), max(box[3] + 400, 1800)
-        for gx in range(0, int(right), 32):
-            c.create_line(gx, 0, gx, bottom, fill="#e6e7f0", tags="grid")
-        for gy in range(0, int(bottom), 32):
-            c.create_line(0, gy, right, gy, fill="#e6e7f0", tags="grid")
-        c.tag_lower("grid")
+    app.Editor.build_ui = build_ui
 
-    app.Editor.build_ui, app.Editor.draw = build_ui, draw
+def fix_editor(app):
+    import os, signal, subprocess
+    old_parts = app.Editor.block_parts
+
+    def block_parts(self, b):
+        kind, f = b["kind"], b["fields"]
+        if kind in BLOCKS or kind in LOOPS:
+            parts = [app.SPECS[kind][0].lower()]
+            for key, value in f.items():
+                if len(f) > 1:
+                    parts.append(key)
+                parts.append((str(value), key))
+            return parts
+        return [(str(f[p[0]]), p[0]) if isinstance(p, tuple) and len(p) == 1 else p
+                for p in old_parts(self, b)]
+
+    # Stop must also end the compilers that CMake starts.
+    def execute_command(self, command, cwd, data=None, env=None):
+        self.proc = proc = subprocess.Popen(
+            command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, errors="replace",
+            start_new_session=os.name != "nt")
+        if self.cancel.is_set():
+            self.stop()
+        try:
+            if data: proc.stdin.write(data)
+            proc.stdin.close()
+        except OSError:
+            pass
+        for line in proc.stdout:
+            self.events.put(("log", line))
+        proc.stdout.close()
+        code = proc.wait()
+        self.proc = None
+        if code:
+            self.events.put(("log", "\nExited with code " + str(code) + "\n"))
+        return code == 0 and not self.cancel.is_set()
+
+    def stop(self):
+        self.cancel.set()
+        p = self.proc
+        if p and p.poll() is None:
+            try:
+                if os.name != "nt" and os.getpgid(p.pid) == p.pid:
+                    os.killpg(p.pid, signal.SIGTERM)
+                else:
+                    p.terminate()
+            except OSError:
+                pass
+
+    app.Editor.block_parts = block_parts
+    app.Editor.execute_command, app.Editor.stop = execute_command, stop
